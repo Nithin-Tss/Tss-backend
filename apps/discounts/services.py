@@ -10,6 +10,13 @@ PERCENTAGE, FIXED, BUY_X_GET_Y = "percentage", "fixed_amount", "buy_x_get_y"
 TYPES = (PERCENTAGE, FIXED, BUY_X_GET_Y)
 
 
+def is_free_shipping(discount):
+    """True for a fixed_amount discount saved with value 0 — how the admin UI
+    represents "Free shipping" today, since the DB has no dedicated type for it yet.
+    A real fixed-amount discount always has value > 0."""
+    return discount.discount_type == FIXED and discount.value == 0
+
+
 def find_code(store, code):
     """The active DiscountCode for `code`, or a ValidationError explaining why not."""
     match = (
