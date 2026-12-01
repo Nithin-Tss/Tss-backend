@@ -781,7 +781,8 @@
                 <button type="button" id="discount-apply-btn">Apply</button>
               </div>
               <div id="discount-badge" class="checkout-discount-applied" style="display: none;">
-                <span>Discount (<strong id="discount-badge-code"></strong>): -{{ cur }}<span id="discount-badge-amount">0.00</span></span>
+                <span id="discount-badge-normal">Discount (<strong id="discount-badge-code"></strong>): -{{ cur }}<span id="discount-badge-amount">0.00</span></span>
+                <span id="discount-badge-freeship" style="display: none;">Free shipping (<strong id="discount-badge-freeship-code"></strong>) applied</span>
                 <button type="button" class="checkout-discount-remove" id="discount-remove-btn">&times;</button>
               </div>
               <div id="gift-card-list"></div>
@@ -852,8 +853,11 @@
   var discountInput = document.getElementById('discount-code-input');
   var discountApplyBtn = document.getElementById('discount-apply-btn');
   var discountBadge = document.getElementById('discount-badge');
+  var discountBadgeNormal = document.getElementById('discount-badge-normal');
   var discountBadgeCode = document.getElementById('discount-badge-code');
   var discountBadgeAmount = document.getElementById('discount-badge-amount');
+  var discountBadgeFreeship = document.getElementById('discount-badge-freeship');
+  var discountBadgeFreeshipCode = document.getElementById('discount-badge-freeship-code');
   var discountRemoveBtn = document.getElementById('discount-remove-btn');
   var hiddenDiscount = document.getElementById('hidden_discount_code');
 
@@ -877,8 +881,12 @@
   function renderCodeResult(data) {
     if (hiddenDiscount) hiddenDiscount.value = data.discount_code || '';
     currentDiscount = data.discount_code || '';
+    var isFreeShippingCode = Boolean(currentDiscount) && Number(data.discount_amount) === 0;
     if (discountBadge) discountBadge.style.display = currentDiscount ? 'flex' : 'none';
+    if (discountBadgeNormal) discountBadgeNormal.style.display = isFreeShippingCode ? 'none' : '';
+    if (discountBadgeFreeship) discountBadgeFreeship.style.display = isFreeShippingCode ? '' : 'none';
     if (currentDiscount && discountBadgeCode) discountBadgeCode.textContent = currentDiscount.toUpperCase();
+    if (currentDiscount && discountBadgeFreeshipCode) discountBadgeFreeshipCode.textContent = currentDiscount.toUpperCase();
     if (currentDiscount && discountBadgeAmount) discountBadgeAmount.textContent = data.discount_amount || '0.00';
     if (discountRow) discountRow.style.display = Number(data.discount_amount) > 0 ? 'flex' : 'none';
     if (discountAmtEl) discountAmtEl.textContent = data.discount_amount || '0.00';

@@ -81,10 +81,9 @@ def create_or_get_ticket(*, store, user, conversation, source, subject, summary,
 
 SUMMARY_PROMPT = (
     "You write support tickets. Read the chat between a merchant and a help assistant and reply with ONLY a JSON "
-    'object: {"subject": "<under 100 characters>", "summary": "<concise summary including the customer\'s original '
-    'issue, key points discussed/tried, and why human assistance was requested, under 1200 characters>", '
-    '"category": "payments|shipping|domains|themes|account|other", "priority": "low|normal|high|urgent"}. '
-    "Use only what is in the chat. Do not invent details."
+    'object: {"subject": "<under 100 characters>", "summary": "<what the problem is and what was already tried, '
+    'under 1200 characters>", "category": "payments|shipping|domains|themes|account|other", '
+    '"priority": "low|normal|high|urgent"}. Use only what is in the chat. Do not invent details.'
 )
 
 

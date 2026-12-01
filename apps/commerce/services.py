@@ -338,10 +338,23 @@ def start_checkout(cart, email=None, shipping_address=None, billing_address=None
     )
 
 
+def _discount_line_items(checkout):
+    """Cart lines in the shape discounts.amount_for needs (BUY_X_GET_Y only; other types ignore it)."""
+    return [
+        {"product_id": item.product_id, "quantity": item.quantity, "unit_price": item.unit_price}
+        for item in checkout.items.filter(is_deleted=False)
+    ]
+
+
 def _price_discount(checkout, new_code):
-    """Keep checkout.discount_amount in step with the subtotal and the applied code."""
+    """Keep checkout.discount_amount in step with the subtotal and the applied code.
+
+    Returns the applied Discount (or None), so the caller can act on its type
+    (e.g. free shipping) without looking the code up again.
+    """
     metadata = dict(checkout.metadata or {})
     code = metadata.get("discount_code") if new_code is None else new_code.strip()
+    discount = None
 
     if not code:
         metadata.pop("discount_code", None)
@@ -350,16 +363,23 @@ def _price_discount(checkout, new_code):
         # Subtotal may have changed: re-price, drop the code if it no longer qualifies
         try:
             match = discounts.find_code(checkout.store, code)
-            checkout.discount_amount = discounts.amount_for(match.discount, checkout.subtotal)
+            checkout.discount_amount = discounts.amount_for(
+                match.discount, checkout.subtotal, items=_discount_line_items(checkout)
+            )
+            discount = match.discount
         except ValidationError:
             metadata.pop("discount_code", None)
             checkout.discount_amount = ZERO
     else:
         match = discounts.find_code(checkout.store, code)
-        checkout.discount_amount = discounts.amount_for(match.discount, checkout.subtotal)
+        checkout.discount_amount = discounts.amount_for(
+            match.discount, checkout.subtotal, items=_discount_line_items(checkout)
+        )
         metadata["discount_code"] = match.code
+        discount = match.discount
 
     checkout.metadata = metadata
+    return discount
 
 
 def _applied_card_ids(checkout):
@@ -530,11 +550,15 @@ def _shipping_rate(store, country, weight, region=None):
     return None if best is None else _money(best[1].price)
 
 
-def _tax_and_shipping(store, subtotal, discount_amount, country=None, weight=ZERO, region=None, lines=None, exempt=False):
+def _tax_and_shipping(
+    store, subtotal, discount_amount, country=None, weight=ZERO, region=None, lines=None, exempt=False,
+    free_shipping=False,
+):
     """
     Tax by the store's tax rules (see tax.py), on the discounted lines. Shipping
     is the matching weight/country rate, else the flat fee; free once the
-    discounted subtotal meets the threshold.
+    discounted subtotal meets the threshold, or when a free-shipping discount
+    is applied (free_shipping=True) regardless of the threshold.
 
     lines: [{"amount", "taxable"}]; without them the subtotal is one taxable line.
     """
@@ -544,7 +568,7 @@ def _tax_and_shipping(store, subtotal, discount_amount, country=None, weight=ZER
     if shipping is None:
         shipping = _money(store.shipping_flat_rate)
     threshold = store.free_shipping_threshold
-    if subtotal <= ZERO or (threshold is not None and taxable >= threshold):
+    if subtotal <= ZERO or free_shipping or (threshold is not None and taxable >= threshold):
         shipping = ZERO
 
     result = tax_rules.calculate(
@@ -584,7 +608,7 @@ def update_checkout(
     checkout.currency = checkout.store.currency  # what the order and the card payment are made in
     fx.snapshot_checkout(checkout)  # the currency the shopper browsed in, and the rate they were shown
     checkout.subtotal = sum((i.total_price for i in checkout.items.filter(is_deleted=False)), ZERO)
-    _price_discount(checkout, discount_code)
+    applied_discount = _price_discount(checkout, discount_code)
     lines = list(checkout.items.filter(is_deleted=False).select_related("variant", "product"))
     address = checkout.shipping_address if isinstance(checkout.shipping_address, dict) else {}
     checkout.tax_amount, checkout.shipping_amount = _tax_and_shipping(
@@ -593,6 +617,7 @@ def update_checkout(
         region=address.get("state") or address.get("region") or address.get("province"),
         lines=[{"amount": i.total_price, "taxable": i.product.is_taxable} for i in lines],
         exempt=bool(checkout.customer and checkout.customer.tax_exempt),
+        free_shipping=bool(applied_discount and discounts.is_free_shipping(applied_discount)),
     )
     checkout.total_amount = tax_rules.grand_total(
         checkout.store, checkout.subtotal, checkout.discount_amount, checkout.tax_amount, checkout.shipping_amount
@@ -765,14 +790,16 @@ def _place_order(checkout, payment_method, payment_reference=None):
         raise ValidationError({"payment_method": "A gift card can only be paid for online, not cash on delivery."})
 
     customer = checkout.customer or _guest_customer(checkout)
-    # Lock the discount so concurrent orders can't both take its last use
+    # Lock the discount so concurrent orders can't both take its last use. A free-shipping
+    # code legitimately prices at discount_amount == 0, so it still needs recording below.
     code = (checkout.metadata or {}).get("discount_code")
     match = None
-    if code and checkout.discount_amount > ZERO:
-        match = discounts.find_code(checkout.store, code)
-        Discount.objects.select_for_update().get(pk=match.discount_id)
-        match = discounts.find_code(checkout.store, code)
-        discounts.check_customer_limit(match.discount, customer)
+    if code:
+        candidate = discounts.find_code(checkout.store, code)
+        if checkout.discount_amount > ZERO or discounts.is_free_shipping(candidate.discount):
+            Discount.objects.select_for_update().get(pk=candidate.discount_id)
+            match = discounts.find_code(checkout.store, code)
+            discounts.check_customer_limit(match.discount, customer)
 
     order = orders.create_order(
         checkout.store,
