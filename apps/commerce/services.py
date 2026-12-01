@@ -338,6 +338,14 @@ def start_checkout(cart, email=None, shipping_address=None, billing_address=None
     )
 
 
+def _discount_line_items(checkout):
+    """Cart lines in the shape discounts.amount_for needs (BUY_X_GET_Y only; other types ignore it)."""
+    return [
+        {"product_id": item.product_id, "quantity": item.quantity, "unit_price": item.unit_price}
+        for item in checkout.items.filter(is_deleted=False)
+    ]
+
+
 def _price_discount(checkout, new_code):
     """Keep checkout.discount_amount in step with the subtotal and the applied code."""
     metadata = dict(checkout.metadata or {})
@@ -350,13 +358,17 @@ def _price_discount(checkout, new_code):
         # Subtotal may have changed: re-price, drop the code if it no longer qualifies
         try:
             match = discounts.find_code(checkout.store, code)
-            checkout.discount_amount = discounts.amount_for(match.discount, checkout.subtotal)
+            checkout.discount_amount = discounts.amount_for(
+                match.discount, checkout.subtotal, items=_discount_line_items(checkout)
+            )
         except ValidationError:
             metadata.pop("discount_code", None)
             checkout.discount_amount = ZERO
     else:
         match = discounts.find_code(checkout.store, code)
-        checkout.discount_amount = discounts.amount_for(match.discount, checkout.subtotal)
+        checkout.discount_amount = discounts.amount_for(
+            match.discount, checkout.subtotal, items=_discount_line_items(checkout)
+        )
         metadata["discount_code"] = match.code
 
     checkout.metadata = metadata

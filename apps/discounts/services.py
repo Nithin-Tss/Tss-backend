@@ -6,8 +6,8 @@ from rest_framework.exceptions import ValidationError
 
 from .models import DiscountCode, OrderDiscount
 
-PERCENTAGE, FIXED = "percentage", "fixed_amount"
-TYPES = (PERCENTAGE, FIXED)
+PERCENTAGE, FIXED, BUY_X_GET_Y = "percentage", "fixed_amount", "buy_x_get_y"
+TYPES = (PERCENTAGE, FIXED, BUY_X_GET_Y)
 
 
 def find_code(store, code):
@@ -51,8 +51,28 @@ def times_used(discount):
     return OrderDiscount.objects.filter(discount=discount, is_deleted=False).count()
 
 
-def amount_for(discount, subtotal):
-    """How much `discount` takes off an order with this subtotal."""
+def _buy_get_product_ids(discount):
+    """(buy_ids, get_ids): the product ids linked to `discount` under each role."""
+    buy_ids = set(
+        discount.products.filter(is_deleted=False, role="buy").values_list("product_id", flat=True)
+    )
+    get_ids = set(
+        discount.products.filter(is_deleted=False, role="get").values_list("product_id", flat=True)
+    )
+    return buy_ids, get_ids
+
+
+def _eligible_quantity(items, product_ids):
+    """Total quantity across `items` whose product is in `product_ids`."""
+    return sum(item["quantity"] for item in items if item["product_id"] in product_ids)
+
+
+def amount_for(discount, subtotal, items=None):
+    """How much `discount` takes off an order with this subtotal.
+
+    `items` (cart/checkout lines as dicts with product_id, quantity, unit_price)
+    is only required for BUY_X_GET_Y; the other types ignore it.
+    """
     subtotal = Decimal(str(subtotal))
 
     if discount.minimum_order_amount and subtotal < discount.minimum_order_amount:
@@ -62,6 +82,26 @@ def amount_for(discount, subtotal):
 
     if discount.discount_type == PERCENTAGE:
         amount = subtotal * discount.value / Decimal("100")
+    elif discount.discount_type == BUY_X_GET_Y:
+        if items is None:
+            raise ValidationError({"code": "This discount needs your cart contents to calculate."})
+
+        buy_ids, get_ids = _buy_get_product_ids(discount)
+        if _eligible_quantity(items, buy_ids) < discount.buy_quantity:
+            raise ValidationError(
+                {"code": f"This discount needs at least {discount.buy_quantity} of the qualifying products in your cart."}
+            )
+
+        get_unit_prices = []
+        for item in items:
+            if item["product_id"] in get_ids:
+                get_unit_prices.extend([Decimal(str(item["unit_price"]))] * item["quantity"])
+
+        if not get_unit_prices:
+            raise ValidationError({"code": "Add the free item to your cart to use this discount."})
+
+        free_units = sorted(get_unit_prices)[: discount.get_quantity]  # cheapest first, capped at get_quantity
+        amount = sum(free_units, Decimal("0"))
     else:
         amount = discount.value
 

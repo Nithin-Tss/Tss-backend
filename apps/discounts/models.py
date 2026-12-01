@@ -38,6 +38,8 @@ class Discount(models.Model):
     ends_at = models.DateTimeField(null=True, blank=True)
     usage_limit = models.IntegerField(null=True, blank=True)
     per_customer_limit = models.IntegerField(null=True, blank=True)
+    buy_quantity = models.IntegerField(null=True, blank=True)
+    get_quantity = models.IntegerField(null=True, blank=True)
     is_active = models.BooleanField()
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -75,8 +77,21 @@ class Discount(models.Model):
                 name="ck_disc_per_customer_limit_positive",
             ),
             models.CheckConstraint(
-                condition=models.Q(discount_type__in=["percentage", "fixed_amount"]),
+                condition=models.Q(discount_type__in=["percentage", "fixed_amount", "buy_x_get_y"]),
                 name="ck_disc_type_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(buy_quantity__isnull=True) | models.Q(buy_quantity__gte=1),
+                name="ck_disc_buy_qty_positive",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(get_quantity__isnull=True) | models.Q(get_quantity__gte=1),
+                name="ck_disc_get_qty_positive",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(discount_type="buy_x_get_y")
+                | (models.Q(buy_quantity__isnull=False) & models.Q(get_quantity__isnull=False)),
+                name="ck_disc_bxgy_qty_required",
             ),
             models.CheckConstraint(
                 condition=~models.Q(discount_type="percentage") | models.Q(value__lte=100),
@@ -110,6 +125,7 @@ class DiscountProduct(models.Model):
         db_column="product_id",
         related_name="discount_products",
     )
+    role = models.CharField(max_length=10, default="buy", db_default="buy")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     is_deleted = models.BooleanField()
@@ -121,8 +137,12 @@ class DiscountProduct(models.Model):
         verbose_name_plural = "Discount Products"
         constraints = [
             models.UniqueConstraint(
-                fields=["discount", "product"],
+                fields=["discount", "product", "role"],
                 name="uq_discount_product",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(role__in=["buy", "get"]),
+                name="ck_discount_product_role_valid",
             ),
         ]
 
