@@ -84,19 +84,35 @@ def parse_days(request):
 
 class OverviewView(ReportsBase):
     def get(self, request):
-        days = parse_days(request)
-
         store = request.store
-        since = timezone.now() - timedelta(days=days)
+        tz = store_tz(store)
         orders = live(Order.objects.filter(store=store)).exclude(status="cancelled")
-        recent = orders.filter(created_at__gte=since)
+
+        start = _parse_day(request, "from")
+        end = _parse_day(request, "to")
+        if start is not None or end is not None:
+            end = end or local_today(store)
+            start = start or (end - timedelta(days=29))
+            if start > end:
+                raise ValidationError({"from": "The start date can't be after the end date."})
+            if (end - start).days + 1 > MAX_ANALYTICS_DAYS:
+                raise ValidationError({"from": f"Pick a range of at most {MAX_ANALYTICS_DAYS} days."})
+            days = (end - start).days + 1
+            recent = orders.filter(
+                created_at__gte=datetime.combine(start, time.min, tz),
+                created_at__lt=datetime.combine(end + timedelta(days=1), time.min, tz),
+            )
+        else:
+            days = parse_days(request)
+            since = timezone.now() - timedelta(days=days)
+            recent = orders.filter(created_at__gte=since)
 
         totals = recent.aggregate(sales=Sum("total"), count=Count("id"))
         sales = totals["sales"] or Decimal("0.00")
         count = totals["count"] or 0
 
         series = (
-            recent.annotate(day=TruncDate("created_at", tzinfo=store_tz(store)))
+            recent.annotate(day=TruncDate("created_at", tzinfo=tz))
             .values("day")
             .annotate(sales=Sum("total"), orders=Count("id"))
             .order_by("day")
@@ -114,10 +130,11 @@ class OverviewView(ReportsBase):
         ]
         activity.sort(key=lambda a: a["at"], reverse=True)
 
-        currency = orders.values_list("currency_code", flat=True).first()
+        currency = orders.values_list("currency_code", flat=True).first() or store.currency
 
-        return Response({
+        payload = {
             "days": days,
+            "timezone": str(tz),
             "currency_code": currency,
             "totals": {
                 "sales": sales,
@@ -128,7 +145,11 @@ class OverviewView(ReportsBase):
             },
             "series": [{"date": row["day"], "sales": row["sales"], "orders": row["orders"]} for row in series],
             "activity": activity[:10],
-        })
+        }
+        if start is not None:
+            payload["from"] = start
+            payload["to"] = end
+        return Response(payload)
 
 
 # --- Daily metrics (analytics.store_daily_metrics) -------------------------------------

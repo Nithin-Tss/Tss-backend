@@ -501,6 +501,47 @@ class AnalyticsTest(AnalyticsBase):
         data = self.ok("get", "/api/v1/reports/overview/?days=3650")
         self.assertEqual([str(day["date"]) for day in data["series"]], ["2026-10-03"])
 
+    def test_overview_date_range_filtering_and_aov(self):
+        self.order("2026-10-01 23:30", subtotal="100.00", discount="0", shipping="0", tax="0")
+        self.order("2026-10-02 23:30", subtotal="200.00", discount="0", shipping="0", tax="0")
+        self.order("2026-10-03 00:30", subtotal="300.00", discount="0", shipping="0", tax="0")  # 2 Oct UTC, 3 Oct IST
+        self.order("2026-10-03 10:00", subtotal="999.00", discount="0", shipping="0", tax="0", status="cancelled")
+
+        # Other store's order must stay isolated
+        _, other = self.sign_up("other-overview@example.com", "Other shop")
+        other_store = Store.objects.get(pk=other["storeId"])
+        other_order = Order.objects.create(
+            store=other_store, order_number="OTHER-1", currency_code="INR", subtotal="5000.00",
+            discount_amount=0, tax_amount=0, shipping_amount=0, total="5000.00",
+            status="open", fulfillment_status="unfulfilled",
+        )
+        Order.objects.filter(pk=other_order.pk).update(
+            created_at=datetime(2026, 10, 3, 12, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+        )
+        self.as_owner()
+
+        one_day = self.ok("get", "/api/v1/reports/overview/?from=2026-10-03&to=2026-10-03")
+        self.assertEqual(one_day["timezone"], "Asia/Kolkata")
+        self.assertEqual(one_day["from"], "2026-10-03")
+        self.assertEqual(one_day["to"], "2026-10-03")
+        self.assertEqual(one_day["totals"]["orders"], 1)
+        self.assertEqual(Decimal(str(one_day["totals"]["sales"])), Decimal("300.00"))
+        self.assertEqual(Decimal(str(one_day["totals"]["average_order_value"])), Decimal("300.00"))
+
+        two_days = self.ok("get", "/api/v1/reports/overview/?from=2026-10-02&to=2026-10-03")
+        self.assertEqual(two_days["totals"]["orders"], 2)
+        self.assertEqual(Decimal(str(two_days["totals"]["sales"])), Decimal("500.00"))
+        self.assertEqual(Decimal(str(two_days["totals"]["average_order_value"])), Decimal("250.00"))
+
+        empty = self.ok("get", "/api/v1/reports/overview/?from=2026-09-01&to=2026-09-05")
+        self.assertEqual(empty["currency_code"], "INR")
+        self.assertEqual(empty["totals"]["orders"], 0)
+        self.assertEqual(Decimal(str(empty["totals"]["sales"])), Decimal("0.00"))
+        self.assertEqual(Decimal(str(empty["totals"]["average_order_value"])), Decimal("0.00"))
+
+        for query in ("from=bad", "from=2026-10-05&to=2026-10-01", "from=2020-01-01&to=2026-01-01"):
+            self.assertEqual(self.client.get(f"/api/v1/reports/overview/?{query}").status_code, 400, query)
+
 
 class ReportPagesTest(AnalyticsBase):
     """GET /reports/ and /reports/<id>/: every report, totals, sorting, paging, CSV, filters, timezone, permission."""
