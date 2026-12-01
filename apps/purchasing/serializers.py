@@ -12,8 +12,8 @@ class PurchaseOrderItemSerializer(StoreScopedSerializerMixin, serializers.ModelS
 
     class Meta:
         model = PurchaseOrderItem
-        fields = ["id", "variant", "sku", "product_title", "quantity"]
-        extra_kwargs = {"quantity": {"min_value": 1}}
+        fields = ["id", "variant", "sku", "product_title", "quantity", "unit_cost"]
+        extra_kwargs = {"quantity": {"min_value": 1}, "unit_cost": {"min_value": 0}}
 
 
 class PurchaseOrderSerializer(StoreScopedSerializerMixin, serializers.ModelSerializer):
@@ -21,7 +21,16 @@ class PurchaseOrderSerializer(StoreScopedSerializerMixin, serializers.ModelSeria
 
     class Meta:
         model = PurchaseOrder
-        fields = ["id", "po_number", "supplier_name", "status", "items", "created_at", "updated_at"]
+        fields = [
+            "id",
+            "po_number",
+            "supplier_name",
+            "destination_location",
+            "status",
+            "items",
+            "created_at",
+            "updated_at",
+        ]
         read_only_fields = ["po_number", "status"]
 
     def validate_items(self, items):
