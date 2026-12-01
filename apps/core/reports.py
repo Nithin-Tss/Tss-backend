@@ -58,6 +58,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.catalog.models import Product
+from apps.commerce.models import Cart, CartItem
 from apps.customers.models import Customer
 from apps.orders.models import Order, OrderItem, StoreDailyMetric, StorefrontSession
 from apps.payments.models import PaymentTransaction
@@ -584,6 +585,23 @@ class LiveView(ReportsBase):
         sessions = StorefrontSession.objects.filter(store=store)
         today_sessions = period_sessions(store, today, today)
         recent = sessions.filter(last_seen_at__gte=now - timedelta(minutes=LIVE_BEHAVIOUR_MINUTES))
+        recent_cart_ids = list(
+            recent.filter(added_to_cart=True).exclude(cart_session="").values_list("cart_session", flat=True)
+        )
+        empty_cart_sessions = (
+            set(
+                Cart.objects.filter(store=store, status="open", is_deleted=False, session_id__in=recent_cart_ids)
+                .exclude(pk__in=CartItem.objects.filter(cart__store=store, is_deleted=False).values("cart_id"))
+                .values_list("session_id", flat=True)
+            )
+            if recent_cart_ids
+            else set()
+        )
+        active_carts_filter = (
+            Q(added_to_cart=True) & ~Q(cart_session__in=empty_cart_sessions)
+            if empty_cart_sessions
+            else Q(added_to_cart=True)
+        )
 
         return Response({
             "timezone": str(tz), "currency_code": currency, "since": midnight,
@@ -597,7 +615,7 @@ class LiveView(ReportsBase):
             "top_products": top_products(orders, 5),
             "customers": live_customers(store, orders, midnight),
             "behaviour": recent.aggregate(
-                active_carts=Count("id", filter=Q(added_to_cart=True)),
+                active_carts=Count("id", filter=active_carts_filter),
                 checking_out=Count("id", filter=Q(reached_checkout=True)),
                 purchased=Count("id", filter=Q(order__isnull=False))),
             "refreshed_at": now,

@@ -641,7 +641,7 @@ def record_pageview(store, *, visitor_id, path, referrer="", utm_source="", utm_
     )
 
 
-def mark_cart_event(store, cart_session, *, added_to_cart=False, reached_checkout=False, order=None, now=None):
+def mark_cart_event(store, cart_session, *, added_to_cart=False, reached_checkout=False, order=None, touch=False, now=None):
     """
     Note on the visit that owns this cart id that the shopper added to the cart, opened checkout or
     ordered. Later steps imply earlier ones (an order means checkout was reached and something was in
@@ -665,6 +665,8 @@ def mark_cart_event(store, cart_session, *, added_to_cart=False, reached_checkou
                 changes["reached_checkout"] = True
             if order is not None and session.order_id is None:
                 changes["order"] = order
+            if (added_to_cart or reached_checkout or order or touch) and now > session.last_seen_at:
+                changes["last_seen_at"] = now
             if changes:
                 StorefrontSession.objects.filter(pk=session.pk).update(updated_at=now, **changes)
     except Exception:  # noqa: BLE001 - analytics must never break a cart or an order

@@ -1383,3 +1383,147 @@ class LiveViewTest(TrackingBase):
     def test_needs_the_reports_permission(self):
         self.staff("support@example.com", "customer_support")
         self.assertEqual(self.client.get("/api/v1/reports/live/").status_code, 403)
+
+    def test_legacy_theme_without_beacon_gets_injected_and_live_view_tracks_full_cart_lifecycle(self):
+        from apps.themes.services import get_store_theme
+
+        # Simulate an older/customized layout without data-visit-beacon (BUG-021 root cause)
+        store_theme = get_store_theme(self.shop)
+        layout = store_theme.theme.files.get(file_path="layout/theme.liquid")
+        layout.content = re.sub(r"\{%-?\s*if track_visits\s*-?%\}.*?\{%-?\s*endif\s*-?%\}", "", layout.content, flags=re.S)
+        layout.file_size = len(layout.content.encode("utf-8"))
+        layout.save(update_fields=["content", "file_size", "updated_at"])
+
+        location = self.ok("post", "/api/v1/inventory/locations/", {"name": "Main"}, expect=201)["id"]
+        product = self.ok("post", "/api/v1/catalog/products/", {
+            "title": "Mug", "sku": "MUG-1", "status": "active", "price": "19.99",
+            "location": location, "quantity": 10}, expect=201)
+
+        base = f"/s/{self.shop.store_slug}"
+        api_base = f"/api/v1/storefront/{self.shop.store_slug}"
+
+        home = self.shopper.get(f"{base}/")
+        self.assertEqual(home.status_code, 200)
+        html = home.content.decode()
+        self.assertIn("data-visit-beacon", html)
+        self.assertIn(f"{api_base}/track/", html)
+        cart_id = re.search(r'data-visit-cart="([0-9a-f]{32})"', html).group(1)
+
+        t0 = timezone.now()
+        with mock.patch("django.utils.timezone.now", return_value=t0):
+            # Visitor opens home, refreshes, and navigates to product page (same visitor, no duplicate session)
+            for path in ("/", "/", f"/products/{product['id']}"):
+                r = self.shopper.post(
+                    f"{api_base}/track/",
+                    data=json.dumps({"visitor_id": cart_id, "path": f"{base}{path}", "cart_session": cart_id}),
+                    content_type="text/plain;charset=UTF-8",
+                    HTTP_USER_AGENT=DESKTOP,
+                    HTTP_ORIGIN="null",
+                )
+                self.assertEqual(r.status_code, 204)
+                self.assertEqual(r["X-Visit-Tracking"], "counted")
+
+            data = self.ok("get", "/api/v1/reports/live/")
+            self.assertEqual((data["visitors_now"], data["total_sessions"]), (1, 1))
+            self.assertEqual(data["behaviour"]["active_carts"], 0)
+            self.assertEqual(self.sessions().get().page_views, 3)
+
+            # Second independent visitor
+            other_client = Client()
+            other_cart = re.search(r'data-visit-cart="([0-9a-f]{32})"', other_client.get(f"{base}/").content.decode()).group(1)
+            self.assertNotEqual(other_cart, cart_id)
+            other_client.post(
+                f"{api_base}/track/",
+                data=json.dumps({"visitor_id": other_cart, "path": f"{base}/", "cart_session": other_cart}),
+                content_type="text/plain;charset=UTF-8",
+                HTTP_USER_AGENT=DESKTOP,
+                HTTP_ORIGIN="null",
+            )
+            data = self.ok("get", "/api/v1/reports/live/")
+            self.assertEqual((data["visitors_now"], data["total_sessions"]), (2, 2))
+
+            # Add item -> active_carts becomes 1
+            add = self.shopper.post(
+                f"{api_base}/cart/add",
+                data=json.dumps({"product": product["id"], "quantity": 1}),
+                content_type="application/json",
+                HTTP_X_CART_SESSION=cart_id,
+            )
+            self.assertEqual(add.status_code, 200)
+            self.assertEqual(self.ok("get", "/api/v1/reports/live/")["behaviour"]["active_carts"], 1)
+
+            # Update quantity -> still active cart, find line id from fragment
+            frag = self.shopper.get(f"{api_base}/cart/fragment", HTTP_X_CART_SESSION=cart_id).json()
+            line_id = re.search(r'data-line="([0-9a-f-]+)"', frag["html"]).group(1)
+            inc = self.shopper.post(
+                f"{api_base}/cart/change",
+                data=json.dumps({"line": line_id, "quantity": 2}),
+                content_type="application/json",
+                HTTP_X_CART_SESSION=cart_id,
+            )
+            self.assertEqual(inc.status_code, 200)
+            self.assertEqual(self.ok("get", "/api/v1/reports/live/")["behaviour"]["active_carts"], 1)
+
+            # Remove item (quantity=0) -> cart is empty -> active_carts drops to 0
+            rem = self.shopper.post(
+                f"{api_base}/cart/change",
+                data=json.dumps({"line": line_id, "quantity": 0}),
+                content_type="application/json",
+                HTTP_X_CART_SESSION=cart_id,
+            )
+            self.assertEqual(rem.status_code, 200)
+            self.assertEqual(self.ok("get", "/api/v1/reports/live/")["behaviour"]["active_carts"], 0)
+
+            # Re-add then clear cart -> active_carts goes 1 -> 0
+            self.assertEqual(self.shopper.post(
+                f"{api_base}/cart/add",
+                data=json.dumps({"product": product["id"], "quantity": 1}),
+                content_type="application/json",
+                HTTP_X_CART_SESSION=cart_id,
+            ).status_code, 200)
+            self.assertEqual(self.ok("get", "/api/v1/reports/live/")["behaviour"]["active_carts"], 1)
+
+            self.assertEqual(self.shopper.post(f"{api_base}/cart/clear", HTTP_X_CART_SESSION=cart_id).status_code, 200)
+            self.assertEqual(self.ok("get", "/api/v1/reports/live/")["behaviour"]["active_carts"], 0)
+
+        # Expiration windows: 6 min -> visitors_now=0, behaviour keeps 10 min; 11 min -> both 0
+        with mock.patch("django.utils.timezone.now", return_value=t0 + timedelta(minutes=6)):
+            self.assertEqual(self.ok("get", "/api/v1/reports/live/")["visitors_now"], 0)
+        with mock.patch("django.utils.timezone.now", return_value=t0 + timedelta(minutes=11)):
+            after = self.ok("get", "/api/v1/reports/live/")
+            self.assertEqual((after["visitors_now"], after["behaviour"]["active_carts"]), (0, 0))
+
+    def test_cart_mutation_refreshes_last_seen_and_commerce_endpoints_sync_live_view(self):
+        location = self.ok("post", "/api/v1/inventory/locations/", {"name": "Main"}, expect=201)["id"]
+        product = self.ok("post", "/api/v1/catalog/products/", {
+            "title": "Bottle", "sku": "BTL-1", "status": "active", "price": "15.00",
+            "location": location, "quantity": 5}, expect=201)
+        api_base = f"/api/v1/storefront/{self.shop.store_slug}"
+        cart_id = "d" * 32
+
+        t0 = timezone.now() - timedelta(minutes=8)
+        with mock.patch("django.utils.timezone.now", return_value=t0):
+            self.shopper.post(
+                f"{api_base}/track/",
+                data=json.dumps({"visitor_id": cart_id, "path": f"/s/{self.shop.store_slug}/", "cart_session": cart_id}),
+                content_type="text/plain;charset=UTF-8",
+                HTTP_USER_AGENT=DESKTOP,
+                HTTP_ORIGIN="null",
+            )
+        # 8 minutes later, visitor_now would be 0 until they interact with the commerce cart API
+        self.assertEqual(self.ok("get", "/api/v1/reports/live/")["visitors_now"], 0)
+
+        added = self.shopper.post(
+            f"{api_base}/cart/items/",
+            data=json.dumps({"product": product["id"], "quantity": 1}),
+            content_type="application/json",
+            HTTP_X_CART_SESSION=cart_id,
+        )
+        self.assertEqual(added.status_code, 201)
+        item_id = added.json()["items"][0]["id"]
+        live = self.ok("get", "/api/v1/reports/live/")
+        self.assertEqual((live["visitors_now"], live["behaviour"]["active_carts"]), (1, 1))
+
+        # Deleting the item via commerce REST API drops active_carts back to 0
+        self.assertEqual(self.shopper.delete(f"{api_base}/cart/items/{item_id}/", HTTP_X_CART_SESSION=cart_id).status_code, 200)
+        self.assertEqual(self.ok("get", "/api/v1/reports/live/")["behaviour"]["active_carts"], 0)

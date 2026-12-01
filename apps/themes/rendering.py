@@ -4072,6 +4072,8 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
     # The shopper's cart id: the cookie's, or a new one that the view puts in a cookie (see cart.py)
     # (cart_id: given by the customizer's preview, which has no shopper request)
     cart_session, cart_new = (cart_id, False) if cart_id else cart_data.session_for_page(store, request)
+    if request is not None:
+        request._resolved_cart_session = cart_session
     if cart_new:
         request._cart_session = (cart_session, True)
 

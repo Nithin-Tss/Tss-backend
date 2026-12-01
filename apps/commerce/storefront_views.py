@@ -139,7 +139,10 @@ class CartView(StorefrontView):
         return Response(CartSerializer(cart).data)
 
     def delete(self, request, store_slug):
-        return Response(CartSerializer(services.clear_cart(self.cart(request))).data)
+        cart = self.cart(request)
+        services.clear_cart(cart)
+        orders_services.mark_cart_event(self.store, cart.session_id, touch=True)
+        return Response(CartSerializer(cart).data)
 
 
 class CartItemsView(StorefrontView):
@@ -160,6 +163,7 @@ class CartItemsView(StorefrontView):
 
         cart = self.cart(request)
         services.add_item(cart, product, v["quantity"], variant=variant)
+        orders_services.mark_cart_event(self.store, cart.session_id, added_to_cart=True)
         return Response(CartSerializer(cart).data, status=status.HTTP_201_CREATED)
 
 
@@ -169,11 +173,14 @@ class CartItemView(StorefrontView):
         data.is_valid(raise_exception=True)
         cart = self.cart(request)
         services.set_quantity(cart, item_id, data.validated_data["quantity"])
+        has_items = cart.items.filter(is_deleted=False).exists()
+        orders_services.mark_cart_event(self.store, cart.session_id, added_to_cart=has_items, touch=True)
         return Response(CartSerializer(cart).data)
 
     def delete(self, request, store_slug, item_id):
         cart = self.cart(request)
         services.set_quantity(cart, item_id, 0)
+        orders_services.mark_cart_event(self.store, cart.session_id, touch=True)
         return Response(CartSerializer(cart).data)
 
 
@@ -185,6 +192,7 @@ class CheckoutStartView(StorefrontView):
         data.is_valid(raise_exception=True)
         with code_attempts(self.store, self.get_ident(request)):
             checkout = services.start_checkout(self.cart(request), **data.validated_data)
+        orders_services.mark_cart_event(self.store, checkout.cart.session_id, reached_checkout=True)
         return Response(CheckoutSerializer(checkout).data, status=status.HTTP_201_CREATED)
 
 
