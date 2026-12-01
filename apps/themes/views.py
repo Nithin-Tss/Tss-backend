@@ -62,7 +62,7 @@ from . import section_sync as sync
 from .default_provisioning import reset_file
 from .rendering import (
     DEFAULT_SORT, _catalog, _matches_filters, _products, _with_category_ids, dead_menu_urls, parse_collection_filters, published_pages, published_posts, redirect_forms, render_cart_html,
-    render_page, render_synced_section_fast, shop_url,
+    render_page, render_synced_section_fast, shop_api_url, shop_url,
 )
 from apps.catalog.models import Product, ProductVariant
 from apps.commerce import services as commerce_services
@@ -2414,6 +2414,8 @@ def _storefront(render):
         # Never inside a frame (the customizer's live preview).
         if visit is not None and not visit.get("h") and request.headers.get("Sec-Fetch-Dest") != "iframe":
             html = _with_admin_bar(html, store, visit)
+        if status_code == 200 and not getattr(request, "_no_track", False):
+            html = _with_visit_beacon(html, store, request)
         html = privacy.inject(html, store, request)
         html = fx_storefront.inject(html, store, request)
 
@@ -2946,6 +2948,12 @@ def storefront_cart_change(request, store, cart_id):
             return _cart_reply(store, cart)
         raise ValidationError("That item isn't in your cart. It may have been removed.")
     commerce_services.set_quantity(cart, line, quantity)
+    orders_services.mark_cart_event(
+        store,
+        cart_id,
+        added_to_cart=cart.items.filter(is_deleted=False).exists(),
+        touch=True,
+    )
     return _cart_reply(store, cart)
 
 
@@ -2956,6 +2964,7 @@ def storefront_cart_clear(request, store, cart_id):
     cart = cart_data.open_cart(store, cart_id)
     if cart is not None:
         commerce_services.clear_cart(cart)
+    orders_services.mark_cart_event(store, cart_id, touch=True)
     return _cart_reply(store, cart)
 
 
@@ -3423,6 +3432,58 @@ def _restore_customer_cookie(response, request, store):
         set_storefront_customer_cookie(response, store, user)
 
 
+_VISIT_BEACON_TEMPLATE = """<script data-visit-beacon data-visit-cart="__CART__">
+  (function () {
+    if (window.parent !== window || !/^https?:$/.test(location.protocol) || !navigator.sendBeacon) return;
+    function sendClick(e) {
+      var a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+      if (!a || !/^https?:$/.test(a.protocol) || a.hostname === location.hostname) return;
+      navigator.sendBeacon("__API_URL__/track/", new Blob([JSON.stringify({ type: "social_click", url: a.href })], { type: "text/plain;charset=UTF-8" }));
+    }
+    document.addEventListener("click", sendClick);
+    document.addEventListener("auxclick", sendClick);
+    var cart = document.currentScript.getAttribute("data-visit-cart") || "";
+    var id = "";
+    try {
+      id = localStorage.getItem("tss_visitor") || "";
+      if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
+        var bytes = new Uint8Array(16);
+        (window.crypto || window.msCrypto).getRandomValues(bytes);
+        id = Array.prototype.map.call(bytes, function (b) { return (b < 16 ? "0" : "") + b.toString(16); }).join("");
+        localStorage.setItem("tss_visitor", id);
+      }
+    } catch (e) {
+      id = cart;
+    }
+    if (!id) return;
+    var q = new URLSearchParams(location.search);
+    var body = JSON.stringify({
+      visitor_id: id, path: location.pathname, referrer: document.referrer,
+      utm_source: q.get("utm_source") || "", utm_medium: q.get("utm_medium") || "", utm_campaign: q.get("utm_campaign") || "",
+      cart_session: cart
+    });
+    navigator.sendBeacon("__API_URL__/track/", new Blob([body], { type: "text/plain;charset=UTF-8" }));
+  })();
+  </script>"""
+
+
+def _with_visit_beacon(html, store, request):
+    """Inject the storefront visit-tracking beacon if the theme's layout omitted it."""
+    if not isinstance(html, str) or "data-visit-beacon" in html or "/track/" in html:
+        return html
+    cart_session = getattr(request, "_resolved_cart_session", "") if request is not None else ""
+    if not cart_session and request is not None:
+        pending = getattr(request, "_cart_session", None)
+        cart_session = pending[0] if pending else cart_data.session_for_page(store, request)[0]
+    beacon = (
+        _VISIT_BEACON_TEMPLATE
+        .replace("__CART__", str(escape(cart_session or "")))
+        .replace("__API_URL__", str(escape(shop_api_url(store))))
+    )
+    updated, found = re.subn(r"</body>", lambda m: beacon + m.group(0), html, count=1, flags=re.IGNORECASE)
+    return updated if found else html + beacon
+
+
 _VISIT_BEACON = re.compile(r"<script data-visit-beacon\b.*?</script>", re.S)
 
 
@@ -3458,6 +3519,8 @@ def _storefront_response(html, status=200, request=None, store=None):
         visit = _admin_visit(request, store)
         if visit is not None and not visit.get("h") and request.headers.get("Sec-Fetch-Dest") != "iframe":
             html = _with_admin_bar(html, store, visit)
+        if status == 200 and visit is None and not getattr(request, "_no_track", False):
+            html = _with_visit_beacon(html, store, request)
     if request is not None and store is not None:
         html = privacy.inject(html, store, request)
         html = fx_storefront.inject(html, store, request)
