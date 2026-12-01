@@ -10,11 +10,9 @@ key) while the help_assistant feature flag is on for it (403 while off).
 Rate limit: per store (HELP_ASSISTANT_THROTTLE_RATE). These requests are not audited (the chat can hold private text).
 """
 import uuid
-from datetime import timedelta
 
 from django.http import Http404
 from django.shortcuts import get_object_or_404
-from django.utils import timezone
 from rest_framework import exceptions
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -74,7 +72,7 @@ def ticket_summary(ticket):
         return None
     return {
         "id": str(ticket.id), "ticketNumber": ticket.ticket_number, "subject": ticket.subject,
-        "status": ticket.status, "summary": ticket.summary,
+        "status": ticket.status,
     }
 
 
@@ -107,16 +105,12 @@ class ChatView(HelpView):
             )
 
         if conversation.escalated:
-            existing = escalation.active_ticket(conversation) or conversation.tickets.order_by("-created_at").first()
-            if existing is not None:
-                # A ticket exists: the AI stays quiet. Nothing is sent to the model or stored in the chat.
-                return Response({
-                    "reply": ESCALATED_NOTICE, "conversation_id": str(conversation.pk), "sources": [],
-                    "ticket": ticket_summary(existing), "escalated": True,
-                })
-            # Defensive reset if escalated flag was ever set without a persisted ticket
-            conversation.escalated = False
-            conversation.save(update_fields=["escalated", "updated_at"])
+            # A ticket exists: the AI stays quiet. Nothing is sent to the model or stored in the chat.
+            return Response({
+                "reply": ESCALATED_NOTICE, "conversation_id": str(conversation.pk), "sources": [],
+                "ticket": ticket_summary(escalation.active_ticket(conversation) or conversation.tickets.first()),
+                "escalated": True,
+            })
 
         ctx = help_tools.HelpContext(store=request.store, user=request.user, conversation=conversation)
         try:
@@ -137,76 +131,16 @@ class ChatView(HelpView):
         })
 
 
-class _EscalateThrottle(NewTicketThrottle):
-    """Do not consume ticket creation quota when returning an already-active ticket for the chat."""
-
-    def allow_request(self, request, view):
-        conversation_id = view.kwargs.get("conversation_id")
-        store = getattr(request, "store", None)
-        if conversation_id and conversation_id != "new" and store is not None:
-            try:
-                conv_uuid = uuid.UUID(str(conversation_id))
-                has_active = Ticket.objects.filter(
-                    store=store, user=request.user, conversation_id=conv_uuid, status__in=Ticket.ACTIVE_STATUSES,
-                ).exists()
-                if has_active:
-                    return True
-            except ValueError:
-                pass
-        return super().allow_request(request, view)
-
-
-def _recent_duplicate_new_ticket(store, user, note):
-    """Prevent duplicate tickets when 'Talk to a human' is clicked/retried rapidly before any message."""
-    cutoff = timezone.now() - timedelta(seconds=30)
-    candidates = (
-        Ticket.objects.filter(
-            store=store,
-            user=user,
-            source=Ticket.CUSTOMER_REQUEST,
-            status__in=Ticket.ACTIVE_STATUSES,
-            created_at__gte=cutoff,
-        )
-        .select_related("conversation")
-        .order_by("-created_at")[:5]
-    )
-    normalized_note = " ".join(note.split())
-    for ticket in candidates:
-        if not ticket.conversation_id:
-            continue
-        if not normalized_note:
-            if ticket.summary == escalation.NO_MESSAGE_SUMMARY and not ticket.conversation.messages.exists():
-                return ticket
-            continue
-        last_msg = ticket.conversation.messages.filter(role=Message.USER).order_by("-created_at").first()
-        msg_norm = " ".join((last_msg.content if last_msg else ticket.summary).split())
-        if msg_norm == normalized_note:
-            return ticket
-    return None
-
-
 class EscalateView(HelpView):
     """The "Talk to a human" button."""
 
-    throttle_classes = [_EscalateThrottle]
+    throttle_classes = [NewTicketThrottle]
 
     def post(self, request, conversation_id):
         data = request.data if isinstance(request.data, dict) else {}
         note = data.get("message") if isinstance(data.get("message"), str) else ""
         note = note.strip()[:MAX_MESSAGE_CHARS]
         if conversation_id == "new":
-            duplicate = _recent_duplicate_new_ticket(request.store, request.user, note)
-            if duplicate is not None:
-                return Response(
-                    {
-                        "conversation_id": str(duplicate.conversation_id),
-                        "created": False,
-                        "ticket": ticket_summary(duplicate),
-                        "reply": ESCALATED_NOTICE,
-                        "escalated": True,
-                    },
-                    status=200,
-                )
             conversation = Conversation.objects.create(
                 store=request.store, user=request.user, assistant_type=Conversation.HELP,
             )
@@ -215,12 +149,6 @@ class EscalateView(HelpView):
         ticket, created = escalation.escalate_conversation(
             store=request.store, user=request.user, conversation=conversation, note=note,
         )
-        if ticket is None:
-            raise exceptions.APIException("Could not create a support ticket.")
-        if created and note:
-            last_user = conversation.messages.filter(role=Message.USER).order_by("-created_at").first()
-            if last_user is None or last_user.content.strip() != note:
-                Message.objects.create(conversation=conversation, role=Message.USER, content=note)
         return Response(
             {
                 "conversation_id": str(conversation.pk), "created": created, "ticket": ticket_summary(ticket),
@@ -252,9 +180,9 @@ class ConversationListView(HelpView):
 class ConversationView(HelpView):
     def get(self, request, conversation_id):
         conversation = own_conversation(request, conversation_id)
-        ticket = escalation.active_ticket(conversation) or conversation.tickets.order_by("-created_at").first()
+        ticket = conversation.tickets.order_by("-created_at").first()
         return Response({
-            "conversation_id": str(conversation.pk), "escalated": bool(conversation.escalated and ticket is not None),
+            "conversation_id": str(conversation.pk), "escalated": conversation.escalated,
             "ticket": ticket_summary(ticket),
             "messages": [
                 {"role": m.role, "content": m.content, "createdAt": m.created_at}
