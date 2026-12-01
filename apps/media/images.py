@@ -11,8 +11,8 @@ import warnings
 from PIL import Image, ImageOps
 from rest_framework.exceptions import ValidationError
 
-# Product photos: JPG, PNG or WEBP up to 1MB (the uploaded file, and the cleaned file that is kept)
-MAX_IMAGE_SIZE = 1 * 1024 * 1024
+# Product photos: JPG, PNG or WEBP up to 2MB (the uploaded file, and the cleaned file that is kept)
+MAX_IMAGE_SIZE = 2 * 1024 * 1024
 # Width x height (x frames, for animated pictures). A small file can still unpack to gigabytes.
 MAX_IMAGE_PIXELS = 25_000_000
 
@@ -20,7 +20,7 @@ IMAGE_SIGNATURES = {"jpg": (b"\xff\xd8\xff",), "png": (b"\x89PNG\r\n\x1a\n",)}
 
 NOT_SUPPORTED = "Not a supported image. Use JPG, PNG or WEBP."
 TOO_MANY_PIXELS = "Image is too large. Maximum is 25 million pixels (for example 5000 x 5000)."
-TOO_BIG = "Image is too large. Maximum size is 1MB per image."
+TOO_BIG = "Image is too large. Maximum size is 2MB per image."
 
 # What Pillow calls each format -> (our extension, content type)
 FORMATS = {

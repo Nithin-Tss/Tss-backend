@@ -100,7 +100,7 @@ def clean_status(value, allowed=ALL_STATUSES):
 # ---------------------------------------------------------------- pictures
 
 def upload_attachment(request, store_id):
-    """Keep one screenshot with the existing media upload rules (type, 1MB, EXIF removed, quota). -> MediaAsset"""
+    """Keep one screenshot with the existing media upload rules (type, 2MB, EXIF removed, quota). -> MediaAsset"""
     return upload_image(store_id, request.FILES.get("image"), request.user)
 
 

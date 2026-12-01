@@ -485,7 +485,7 @@ class ThemeCustomizerView(StoreThemeView):
 class ThemeImageView(StoreThemeView):
     """
     POST /api/v1/themes/images/  (multipart, field "image") -> {"url": ...}
-    Banner, slide and image-block pictures: JPG, PNG or WEBP up to 1MB,
+    Banner, slide and image-block pictures: JPG, PNG or WEBP up to 2MB,
     checked by their first bytes (same rules as product photos).
     """
 
