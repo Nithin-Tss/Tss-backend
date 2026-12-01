@@ -334,7 +334,13 @@ def ticket_json(ticket, *, staff=False):
     if staff:
         user = ticket.user
         assignee = ticket.assigned_to
-        data["store"] = {"id": str(ticket.store_id), "name": ticket.store.store_name}
+        data["summary"] = ticket.summary
+        data["reason"] = dict(Ticket.SOURCES).get(ticket.source, ticket.source)
+        data["store"] = {
+            "id": str(ticket.store_id),
+            "name": ticket.store.store_name,
+            "slug": ticket.store.store_slug,
+        }
         data["user"] = {"email": user.email, "name": user.get_full_name()} if user else None
         data["assignedTo"] = (
             {"id": str(assignee.pk), "name": assignee.get_full_name() or assignee.email, "email": assignee.email}

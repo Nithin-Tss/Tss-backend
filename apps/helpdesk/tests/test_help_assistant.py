@@ -629,3 +629,66 @@ class EscalationHelpersTests(Base):
     def test_profile_fallback_reports_the_ticket_number(self):
         self.assertIn("executive", help_agent._fallback([{"ticket_number": "TSS-000009"}]))
         self.assertIn("executive", help_agent._fallback([]))
+
+    def test_two_message_chat_escalates_to_helpdesk_all_and_search_without_duplicates(self):
+        # 1. Two-turn chat describing customer issue
+        r1, _ = self.chat([reply("Try checking Settings > Payments.")], message="Customers get a payment error.")
+        self.assertEqual(r1.status_code, 200)
+        cid = r1.json()["conversation_id"]
+        r2, _ = self.chat([reply("Let me know if you want a specialist.")],
+                            message="It still fails with card declined on live mode.", conversation_id=cid)
+        self.assertEqual(r2.status_code, 200)
+
+        # 2. Click Talk to a human -> creates real persisted ticket with summary & transcript
+        summary = json.dumps({
+            "subject": "Card declined on live checkout",
+            "summary": "Customer reported payment errors in live mode after checking Settings > Payments and requested a human.",
+            "category": "payments",
+            "priority": "high",
+        })
+        with mock.patch.object(llm, "chat", return_value=reply(summary)):
+            esc = self.client.post(escalate_url(cid), {}, format="json")
+        self.assertEqual(esc.status_code, 201)
+        esc_body = esc.json()
+        self.assertTrue(esc_body["created"])
+        self.assertTrue(esc_body["escalated"])
+        ticket_id = esc_body["ticket"]["id"]
+
+        # 3. Repeated clicks do not create duplicate tickets and bypass new-ticket throttle
+        for _ in range(6):
+            again = self.client.post(escalate_url(cid), {}, format="json")
+            self.assertEqual(again.status_code, 200)
+            self.assertFalse(again.json()["created"])
+            self.assertEqual(again.json()["ticket"]["id"], ticket_id)
+        self.assertEqual(Ticket.objects.filter(store=self.store_a).count(), 1)
+
+        # 4. Duplicate rapid/retry requests on "new" do not create duplicate tickets
+        cache.clear()
+        with mock.patch.object(llm, "chat") as chat:
+            first_new = self.client.post(escalate_url("new"), {"message": "Need help urgently"}, format="json")
+            second_new = self.client.post(escalate_url("new"), {"message": "Need help urgently"}, format="json")
+        chat.assert_not_called()
+        self.assertEqual((first_new.status_code, second_new.status_code), (201, 200))
+        self.assertEqual(first_new.json()["ticket"]["id"], second_new.json()["ticket"]["id"])
+        self.assertEqual(Ticket.objects.filter(store=self.store_a).count(), 2)
+
+        # 5. Tenant isolation: Store B cannot see Store A's ticket
+        self.as_(self.b)
+        self.assertEqual(self.client.get(MINE).json()["count"], 0)
+        self.assertEqual(self.client.get(f"{MINE}{ticket_id}/").status_code, 404)
+
+        # 6. Helpdesk queue: status=all + search by store name / customer / summary finds it & shows summary + transcript
+        self.as_staff(self.make_staff("agent@example.com", is_support_agent=True))
+        for query in ("?status=all", "?status=all&q=Store A", "?status=all&q=a@example.com", "?status=all&q=live mode"):
+            listed = self.ok("get", f"{STAFF}{query}")
+            ids = [row["id"] for row in listed["results"]]
+            self.assertIn(ticket_id, ids, query)
+        row = next(r for r in self.ok("get", f"{STAFF}?status=all")["results"] if r["id"] == ticket_id)
+        self.assertEqual((row["status"], row["priority"], row["source"]), ("open", "high", "customer_request"))
+        self.assertIn("payment errors", row["summary"])
+
+        detail = self.ok("get", f"{STAFF}{ticket_id}/")
+        self.assertIn("payment errors", detail["summary"])
+        self.assertEqual(len(detail["transcript"]), 4)
+        self.assertEqual(detail["transcript"][0]["content"], "Customers get a payment error.")
+        self.assertEqual(detail["transcript"][2]["content"], "It still fails with card declined on live mode.")

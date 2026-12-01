@@ -61,10 +61,10 @@ def _csv(value, allowed):
 
 def _filtered(request, tickets):
     params = request.query_params
-    raw_status = params.get("status") or ""
-    if raw_status == "active":
+    raw_status = (params.get("status") or "").strip()
+    if raw_status.lower() == "active":
         tickets = tickets.filter(status__in=Ticket.ACTIVE_STATUSES)
-    elif statuses := _csv(raw_status, services.ALL_STATUSES):
+    elif raw_status.lower() != "all" and (statuses := _csv(raw_status, services.ALL_STATUSES)):
         tickets = tickets.filter(status__in=statuses)
     if priorities := _csv(params.get("priority"), services.ALL_PRIORITIES):
         tickets = tickets.filter(priority__in=priorities)
@@ -86,8 +86,14 @@ def _filtered(request, tickets):
         tickets = tickets.filter(store_id=store)
     if term := (params.get("q") or "").strip():
         tickets = tickets.filter(
-            Q(ticket_number__icontains=term) | Q(subject__icontains=term) | Q(store__store_name__icontains=term)
+            Q(ticket_number__icontains=term)
+            | Q(subject__icontains=term)
+            | Q(summary__icontains=term)
+            | Q(store__store_name__icontains=term)
+            | Q(store__store_slug__icontains=term)
             | Q(user__email__icontains=term)
+            | Q(user__first_name__icontains=term)
+            | Q(user__last_name__icontains=term)
         )
     return tickets
 
