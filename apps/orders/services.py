@@ -217,7 +217,9 @@ def create_order(
 
 
 @transaction.atomic
-def cancel_order(order, user=None, refuse_if_paid=False, refund_destinations=None):
+def cancel_order(order, user=None, refuse_if_paid=False, refund_destinations=None, restock=True):
+    """restock: put the order's committed (unshipped) stock back on sale (the default); False parks it
+    as unavailable instead, for staff who don't want those units sellable again (e.g. damaged)."""
     order = Order.objects.select_for_update().get(pk=order.pk)
 
     if order.status == CANCELLED:
@@ -241,7 +243,7 @@ def cancel_order(order, user=None, refuse_if_paid=False, refund_destinations=Non
             detail = exc.detail if isinstance(exc.detail, dict) else {"payment": exc.detail}
             raise ValidationError({**detail, "order": "The order was not cancelled because the refund failed."})
 
-    _cancel_locked(order, user)
+    _cancel_locked(order, user, restock=restock)
     return order
 
 
@@ -273,11 +275,14 @@ def customer_cancel_window_text(store):
 STOCK_RELEASED = "stock_released"  # Order.metadata: set once the order's unshipped stock went back to available
 
 
-def release_unshipped_stock(order, user=None, reason="cancel"):
+def release_unshipped_stock(order, user=None, reason="cancel", restock=True):
     """
-    Put the order's committed stock for units that have NOT shipped back to available, once only
-    (Order.metadata["stock_released"] records it). Shipped units are not touched: they are with the
-    customer and come back through a return. The caller holds the order row lock. True if released now.
+    Settle the order's committed stock for units that have NOT shipped, once only (Order.metadata
+    ["stock_released"] records it). Shipped units are not touched: they are with the customer and
+    come back through a return. The caller holds the order row lock. True if settled now.
+    restock: True (the default, and what a refund's settle always uses) puts the units back on sale.
+    False (cancel only, staff chose not to restock) moves them to unavailable instead: on_hand does
+    not change either way, only whether they're sellable again.
     """
     if (order.metadata or {}).get(STOCK_RELEASED):
         return False
@@ -286,18 +291,22 @@ def release_unshipped_stock(order, user=None, reason="cancel"):
     shipped = fulfilled_quantities(order)
     items = list(order.items.filter(is_deleted=False))
     inventory.lock_stock(order.store_id, [item.variant_id for item in items])
+    give_back = inventory.release if restock else inventory.release_as_unavailable
     for item in items:
         left = item.quantity - shipped.get(item.pk, 0)
         if left > 0:
-            inventory.release(item.variant, left, user_id=getattr(user, "pk", None), reference_id=order.pk)
-    order.metadata = {**(order.metadata or {}), STOCK_RELEASED: {"at": timezone.now().isoformat(), "reason": reason}}
+            give_back(item.variant, left, user_id=getattr(user, "pk", None), reference_id=order.pk)
+    order.metadata = {
+        **(order.metadata or {}),
+        STOCK_RELEASED: {"at": timezone.now().isoformat(), "reason": reason, "restocked": bool(restock)},
+    }
     order.save(update_fields=["metadata", "updated_at"])
     return True
 
 
-def _cancel_locked(order, user=None):
-    """Cancel an order whose row the caller has locked: stock back (once), status, unpaid payment, discount use."""
-    release_unshipped_stock(order, user, reason="cancel")
+def _cancel_locked(order, user=None, restock=True):
+    """Cancel an order whose row the caller has locked: stock settled (once), status, unpaid payment, discount use."""
+    release_unshipped_stock(order, user, reason="cancel", restock=restock)
 
     order.status = CANCELLED
     order.save(update_fields=["status", "updated_at"])

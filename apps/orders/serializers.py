@@ -16,13 +16,18 @@ class OrderItemSerializer(serializers.ModelSerializer):
         fields = [
             "id", "product", "variant", "product_name", "variant_title", "sku", "quantity",
             "unit_price", "discount_amount", "tax_amount", "total", "image_url", "returned_quantity",
+            "refunded_quantity",
         ]
         read_only_fields = fields
 
     returned_quantity = serializers.SerializerMethodField()
+    refunded_quantity = serializers.SerializerMethodField()
 
     def get_returned_quantity(self, item):
         return (item.metadata or {}).get("returned_quantity", 0)
+
+    def get_refunded_quantity(self, item):
+        return (item.metadata or {}).get("refunded_quantity", 0)
 
     def get_image_url(self, item):
         if item.product_id:

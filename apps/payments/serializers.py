@@ -2,6 +2,8 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
+from apps.orders.models import OrderItem
+
 from .models import Payment, PaymentTransaction
 from .services import PROVIDERS
 
@@ -60,9 +62,21 @@ class RecordPaymentSerializer(serializers.Serializer):
 
 
 class RefundSerializer(serializers.Serializer):
-    amount = serializers.DecimalField(max_digits=12, decimal_places=2)
+    # Either give amount, or give order_item + quantity and let the server work the amount out.
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"), required=False)
     # Omitted: a gift card payment goes back to its card, anything else to its original method
     destination = serializers.ChoiceField(choices=("gift_card", "original"), required=False)
     reason = serializers.CharField(max_length=255, required=False, allow_blank=True)
     # Also put the order's already-shipped units back in stock (see orders.services.restock_shipped_units)
     restock = serializers.BooleanField(required=False, default=False)
+    # Refund a specific line's units instead of typing an amount (see services.refund).
+    order_item = serializers.PrimaryKeyRelatedField(queryset=OrderItem.objects.all(), required=False)
+    quantity = serializers.IntegerField(min_value=1, required=False)
+
+    def validate(self, data):
+        has_item = "order_item" in data or "quantity" in data
+        if has_item and not ("order_item" in data and "quantity" in data):
+            raise serializers.ValidationError({"quantity": "Give both an item and a quantity, or neither."})
+        if not has_item and "amount" not in data:
+            raise serializers.ValidationError({"amount": "Enter an amount, or choose an item and quantity."})
+        return data

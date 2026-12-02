@@ -40,6 +40,9 @@ MANUAL_REASONS = {
 EFFECTS = {
     "order_placed": (-1, +1, 0, 0),
     "order_cancelled": (+1, -1, 0, 0),
+    # A cancel where staff chose not to restock: the units leave committed but are parked as
+    # unavailable rather than going back on sale, so on_hand (and the committed count) stay correct.
+    "order_cancelled_no_restock": (0, -1, +1, 0),
     "order_fulfilled": (0, -1, 0, 0),
     "refund_restock": (+1, 0, 0, 0),
     "incoming_received": (+1, 0, 0, -1),
@@ -430,6 +433,17 @@ def release(variant, quantity, user_id=None, source="order", reference_id=None):
     if variant is None:
         return
     _split(variant, quantity, "committed", "order_cancelled", user_id, source, reference_id)
+
+
+@transaction.atomic
+def release_as_unavailable(variant, quantity, user_id=None, source="order", reference_id=None):
+    """
+    An order was cancelled without restocking: committed stock for it is no longer held for that
+    order, but goes to unavailable instead of back on sale (on_hand is unchanged either way).
+    """
+    if variant is None:
+        return
+    _split(variant, quantity, "committed", "order_cancelled_no_restock", user_id, source, reference_id)
 
 
 @transaction.atomic

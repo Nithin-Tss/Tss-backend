@@ -145,7 +145,8 @@ def _check_destination(payment, destination):
 
 
 @transaction.atomic
-def refund(payment, amount, reason=None, settle_order=True, destination=None, user=None, restock=False):
+def refund(payment, amount=None, reason=None, settle_order=True, destination=None, user=None, restock=False,
+           order_item=None, quantity=None):
     """
     settle_order: after a refund that returns everything paid, the order is settled (see
     orders.services.settle_after_refund: cancelled and its stock back, if nothing shipped).
@@ -155,6 +156,11 @@ def refund(payment, amount, reason=None, settle_order=True, destination=None, us
     means no refund is recorded now, so it is the caller's job not to call this at all.
     restock: also put the order's already-shipped units back in stock, via
     orders.services.restock_shipped_units, in the same transaction as the refund.
+    order_item + quantity: refund that many units of one order line instead of giving `amount`
+    directly. The amount is computed as that many units' share of the line's price (net of its own
+    discount) and its tax, split the same way the order's own totals are (apps.commerce.tax.allocate),
+    and any `amount` passed in is ignored. Each unit of a line can be refunded once in total across all
+    its refunds; what has already gone out is kept in OrderItem.metadata["refunded_quantity"].
     """
     destination = destination or default_destination(payment)
     if destination == LATER:
@@ -166,6 +172,34 @@ def refund(payment, amount, reason=None, settle_order=True, destination=None, us
         raise ValidationError({
             "payment": "Only captured or partially refunded payments can be refunded."
         })
+
+    item = None
+    already_refunded = 0
+    if order_item is not None or quantity is not None:
+        if order_item is None or quantity is None:
+            raise ValidationError({"quantity": "Give both an item and a quantity, or neither."})
+        if quantity <= 0:
+            raise ValidationError({"quantity": "Must be more than 0."})
+        if order is None or order_item.order_id != order.pk:
+            raise ValidationError({"order_item": "That item isn't on this order."})
+        from apps.orders.models import OrderItem
+
+        item = OrderItem.objects.select_for_update().get(pk=order_item.pk)
+        already_refunded = (item.metadata or {}).get("refunded_quantity", 0)
+        remaining = item.quantity - already_refunded
+        if quantity > remaining:
+            raise ValidationError({
+                "quantity": f"Only {max(remaining, 0)} unit(s) of {item.product_name} can still be refunded."
+            })
+        from apps.commerce import tax as tax_rules
+
+        unit_weights = [Decimal(1)] * item.quantity
+        net_shares = tax_rules.allocate(item.total, unit_weights)
+        tax_shares = tax_rules.allocate(item.tax_amount, unit_weights)
+        amount = sum(net_shares[:quantity], Decimal("0.00")) + sum(tax_shares[:quantity], Decimal("0.00"))
+    elif amount is None:
+        raise ValidationError({"amount": "Enter an amount, or choose an item and quantity."})
+
     amount = Decimal(str(amount)).quantize(Decimal("0.01"))
     left = payment.amount - refunded_total(payment)
 
@@ -176,6 +210,9 @@ def refund(payment, amount, reason=None, settle_order=True, destination=None, us
 
     refund_id = None
     tx_metadata = {"destination": destination}
+    if item is not None:
+        tx_metadata["order_item"] = str(item.pk)
+        tx_metadata["quantity"] = quantity
     if payment.provider == "stripe":
         from . import stripe_service
 
@@ -199,6 +236,9 @@ def refund(payment, amount, reason=None, settle_order=True, destination=None, us
     )
     payment.status = REFUNDED if amount == left else PARTIALLY_REFUNDED
     payment.save(update_fields=["status", "updated_at"])
+    if item is not None:
+        item.metadata = {**(item.metadata or {}), "refunded_quantity": already_refunded + quantity}
+        item.save(update_fields=["metadata", "updated_at"])
     transaction.on_commit(lambda: payment_refunded.send(sender=Payment, payment=payment, refunded=refunded_total(payment)))
     if order is not None:
         from apps.orders import services as orders

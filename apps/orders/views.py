@@ -98,11 +98,20 @@ class OrderViewSet(
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
-        """{refund_destinations?: {<payment id>: "gift_card" | "original" | "later"}}: where each payment's money goes."""
+        """
+        {refund_destinations?: {<payment id>: "gift_card" | "original" | "later"}, restock?: bool}:
+        where each payment's money goes, and whether the order's unshipped stock goes back on sale
+        (restock, default true) or is set aside as unavailable instead.
+        """
         destinations = request.data.get("refund_destinations") or {}
         if not isinstance(destinations, dict):
             raise ValidationError({"refund_destinations": "Must be an object of payment id to destination."})
-        order = services.cancel_order(self.get_object(), user=request.user, refund_destinations=destinations)
+        restock = request.data.get("restock", True)
+        if not isinstance(restock, bool):
+            raise ValidationError({"restock": "Must be true or false."})
+        order = services.cancel_order(
+            self.get_object(), user=request.user, refund_destinations=destinations, restock=restock
+        )
         return Response(OrderSerializer(order).data)
 
     @action(detail=True, methods=["post"], url_path="return")
