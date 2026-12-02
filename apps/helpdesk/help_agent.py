@@ -19,6 +19,9 @@ HELP = agent.Profile(
     run_tool=help_tools.run_tool,
     model=llm.help_model_name,
     fallback=_fallback,
+    # The opening message is almost always a question: force a tool call (nearly always search_help_articles)
+    # rather than let the model answer from its own guess before it has looked anything up.
+    require_tool_first=True,
 )
 
 

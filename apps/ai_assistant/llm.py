@@ -30,12 +30,14 @@ def _client():
     )
 
 
-def chat(messages, tools=None, model=None):
+def chat(messages, tools=None, model=None, tool_choice=None):
     """One model call. Returns the reply message (has .content and .tool_calls). `model` overrides OPENROUTER_MODEL."""
     client = _client()
     kwargs = {"model": model or model_name(), "messages": messages}
     if tools:
         kwargs["tools"] = tools
+        if tool_choice:
+            kwargs["tool_choice"] = tool_choice
     try:
         response = client.chat.completions.create(**kwargs)
     except openai.RateLimitError as error:
