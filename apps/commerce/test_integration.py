@@ -638,6 +638,31 @@ class ConcurrentStockTests(TransactionTestCase):
         self.assertEqual((item.available, item.committed, item.on_hand), (0, 1, 1))
         self.assertEqual(Order.objects.filter(store=self.store).count(), 1)
 
+    def test_two_shoppers_race_for_last_unit_after_reservation_expires_never_oversells(self):
+        from apps.inventory import services as inv
+        from apps.inventory.models import StockReservation
+
+        product, variant = stock_product(self.store, "Tee", "TEE-1", "499.00", 1, self.location)
+        expired_checkout = uuid.uuid4()
+        inv.reserve(expired_checkout, self.store.pk, [(variant, 1)], timedelta(minutes=15))
+        StockReservation.objects.filter(checkout_id=expired_checkout).update(
+            expires_at=timezone.now() - timedelta(seconds=1)
+        )
+
+        checkouts = []
+        for n in (1, 2):
+            cart = services.get_or_create_cart(self.store, session_id=f"exp-race-{n}-aaaaaaaa")
+            services.add_item(cart, product, 1, variant)
+            checkouts.append(services.start_checkout(cart, email=f"s{n}@example.com", shipping_address=ADDRESS))
+
+        results = self.race([lambda checkout=checkout: services.place_order(checkout) for checkout in checkouts])
+
+        self.assertEqual(sorted(kind for kind, _ in results), ["ok", "refused"], results)
+        item = InventoryItem.objects.get(variant=variant)
+        self.assertEqual((item.available, item.committed, item.on_hand), (0, 1, 1))
+        self.assertEqual(StockReservation.objects.get(checkout_id=expired_checkout).status, StockReservation.RELEASED)
+        self.assertEqual(Order.objects.filter(store=self.store).count(), 1)
+
     def test_two_orders_with_the_same_products_in_opposite_order_do_not_deadlock(self):
         tee, tee_variant = stock_product(self.store, "Tee", "TEE-1", "499.00", 50, self.location)
         hat, hat_variant = stock_product(self.store, "Hat", "HAT-1", "299.00", 50, self.location)

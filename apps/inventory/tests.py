@@ -621,3 +621,96 @@ class ReservationTests(StoreClientMixin, APITestCase):
         self.assertEqual(self.ok("get", f"{url}?checkout={a}")[0]["is_live"], True)
         self.assertEqual(self.ok("get", f"{url}?variant={self.variant}")[0]["sku"], "TEE-1")
         self.ok("post", url, {}, expect=405)
+
+    def test_ttl_reads_stock_hold_minutes_setting(self):
+        from datetime import timedelta
+        from django.test import override_settings
+
+        self.assertEqual(self.services.reservation_ttl(), timedelta(minutes=15))
+        with override_settings(STOCK_HOLD_MINUTES=5):
+            self.assertEqual(self.services.reservation_ttl(), timedelta(minutes=5))
+
+    def test_expired_reservation_automatically_releases_without_celery(self):
+        from datetime import timedelta
+        from unittest import mock
+        from django.test import override_settings
+        from django.utils import timezone
+        from apps.inventory.models import StockReservation
+
+        t0 = timezone.now()
+        checkout = uuid.uuid4()
+        with override_settings(STOCK_HOLD_MINUTES=10), mock.patch("django.utils.timezone.now", return_value=t0):
+            self.services.reserve(checkout, self.store_id, [(self.v, 10)], self.services.reservation_ttl())
+            row = StockReservation.objects.get(checkout_id=checkout)
+            self.assertEqual(row.status, StockReservation.ACTIVE)
+            self.assertEqual(row.expires_at, t0 + timedelta(minutes=10))
+            self.assertEqual(self.services.sellable_for(self.v), 0)
+
+        t_after = t0 + timedelta(minutes=10, seconds=1)
+        with mock.patch("django.utils.timezone.now", return_value=t_after):
+            # Querying reservations API or checking sellable_for automatically marks timed-out holds released
+            rows = self.ok("get", f"/api/v1/inventory/reservations/?checkout={checkout}")
+            self.assertEqual(rows[0]["status"], StockReservation.RELEASED)
+            self.assertFalse(rows[0]["is_live"])
+            self.assertEqual(self.services.sellable_for(self.v), 10)
+            row.refresh_from_db()
+            self.assertEqual(row.status, StockReservation.RELEASED)
+
+    def test_multiple_expiry_calls_and_completed_orders_never_double_release_or_go_negative(self):
+        from datetime import timedelta
+        from unittest import mock
+        from django.utils import timezone
+        from apps.inventory.models import InventoryItem, StockReservation
+
+        t0 = timezone.now()
+        completed_checkout = uuid.uuid4()
+        expired_checkout = uuid.uuid4()
+        with mock.patch("django.utils.timezone.now", return_value=t0):
+            self.services.reserve(completed_checkout, self.store_id, [(self.v, 4)], self.ttl)
+            self.services.commit(self.v, 4, checkout_id=completed_checkout)
+            self.services.convert_reservations(completed_checkout)
+            self.services.reserve(expired_checkout, self.store_id, [(self.v, 6)], self.ttl)
+
+        with mock.patch("django.utils.timezone.now", return_value=t0 + timedelta(minutes=20)):
+            self.assertEqual(self.services.expire_reservations(), 1)
+            # Repeat expiry or explicit release does not release again or touch converted orders
+            self.assertEqual(self.services.expire_reservations(), 0)
+            self.assertEqual(self.services.release_reservations(expired_checkout), 0)
+            self.assertEqual(self.services.release_reservations(completed_checkout), 0)
+
+        self.assertEqual(StockReservation.objects.get(checkout_id=completed_checkout).status, StockReservation.CONVERTED)
+        self.assertEqual(StockReservation.objects.get(checkout_id=expired_checkout).status, StockReservation.RELEASED)
+        item = InventoryItem.objects.get(variant=self.v, location_id=self.warehouse)
+        self.assertEqual((item.available, item.committed, item.on_hand), (6, 4, 10))
+        self.assertEqual(self.services.sellable_for(self.v), 6)
+
+    def test_reserve_after_expiry_locks_stock_and_refuses_second_shopper_without_overselling(self):
+        from datetime import timedelta
+        from unittest import mock
+        from django.utils import timezone
+        from rest_framework.exceptions import ValidationError
+        from apps.inventory.models import InventoryItem, StockReservation
+
+        self.ok("post", f"{ITEMS}set/", {"variant": self.variant, "location": self.warehouse, "available": 1})
+        t0 = timezone.now()
+        old_checkout, shopper1, shopper2 = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        with mock.patch("django.utils.timezone.now", return_value=t0):
+            self.services.reserve(old_checkout, self.store_id, [(self.v, 1)], self.ttl)
+
+        t_after = t0 + self.ttl + timedelta(seconds=1)
+        with mock.patch("django.utils.timezone.now", return_value=t_after):
+            with mock.patch.object(self.services, "lock_stock", wraps=self.services.lock_stock) as lock_spy:
+                self.services.reserve(shopper1, self.store_id, [(self.v, 1)], self.ttl)
+                self.assertEqual(lock_spy.call_count, 1)
+            with self.assertRaises(ValidationError):
+                self.services.reserve(shopper2, self.store_id, [(self.v, 1)], self.ttl)
+            self.services.commit(self.v, 1, checkout_id=shopper1)
+            self.services.convert_reservations(shopper1)
+            with self.assertRaises(ValidationError):
+                self.services.commit(self.v, 1, checkout_id=shopper2)
+
+        self.assertEqual(StockReservation.objects.get(checkout_id=old_checkout).status, StockReservation.RELEASED)
+        self.assertEqual(StockReservation.objects.get(checkout_id=shopper1).status, StockReservation.CONVERTED)
+        self.assertFalse(StockReservation.objects.filter(checkout_id=shopper2).exists())
+        item = InventoryItem.objects.get(variant=self.v, location_id=self.warehouse)
+        self.assertEqual((item.available, item.committed, item.on_hand), (0, 1, 1))

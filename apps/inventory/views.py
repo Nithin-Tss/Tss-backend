@@ -351,6 +351,7 @@ class StockReservationViewSet(
     http_method_names = ["get", "head", "options"]
 
     def get_queryset(self):
+        services.expire_reservations()
         qs = super().get_queryset()
         params = self.request.query_params
         for param, lookup in (

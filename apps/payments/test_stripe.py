@@ -16,7 +16,7 @@ from rest_framework.exceptions import ValidationError
 
 from apps.commerce import tests as base_tests
 from apps.commerce.models import Checkout
-from apps.inventory.services import sellable
+from apps.inventory.services import sellable, set_available
 from apps.orders.models import Order
 
 from django.urls import include, path
@@ -631,3 +631,103 @@ class StripeTests(base_tests.CommerceTestBase):
         r = self.client.post(f"{self.base}/checkout/{checkout.pk}/stripe/confirm/", **self.h)
         self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(Order.objects.count(), 1)
+
+    def test_last_unit_reservation_expires_after_ttl_and_allows_second_shopper_purchase(self):
+        from datetime import timedelta
+        from unittest import mock
+        from django.test import override_settings
+        from django.utils import timezone
+        from rest_framework.test import APIClient
+        from apps.inventory.models import InventoryItem, StockReservation
+        from apps.inventory.services import reserved, sellable_for
+
+        set_available(self.variant, self.location, 1)
+        t0 = timezone.now()
+        shopper2 = APIClient()
+        h2 = {"HTTP_X_CART_SESSION": "sess-2-bbbbbbbbbbbb"}
+
+        # Shopper 1 starts checkout and reserves the last available unit with configured TTL = 5 minutes
+        with override_settings(STOCK_HOLD_MINUTES=5), mock.patch("django.utils.timezone.now", return_value=t0):
+            c1 = self.checkout(quantity=1)
+            self.client_mock.v1.payment_intents.create.return_value = intent(c1, status="requires_payment_method")
+            r = self.client.post(f"{self.base}/checkout/{c1.pk}/stripe/", **self.h)
+            self.assertEqual(r.status_code, 200, r.data)
+
+            resv = StockReservation.objects.get(checkout_id=c1.pk)
+            self.assertEqual(resv.status, StockReservation.ACTIVE)
+            self.assertEqual(resv.expires_at, t0 + timedelta(minutes=5))
+            self.assertEqual(reserved(self.variant), 1)
+            self.assertEqual(sellable_for(self.variant), 0)
+
+            # Shopper 1 updating their own checkout is not blocked by their own reservation
+            r_self = self.client.post(
+                f"{self.base}/checkout/",
+                {"email": "a@b.com", "shipping_address": self.address},
+                format="json",
+                **self.h,
+            )
+            self.assertEqual(r_self.status_code, 201, r_self.data)
+
+            # While active (4m59s), Shopper 2 cannot add or purchase the unit
+            with mock.patch("django.utils.timezone.now", return_value=t0 + timedelta(minutes=4, seconds=59)):
+                r2 = shopper2.post(
+                    f"{self.base}/cart/items/", {"product": str(self.product.pk), "quantity": 1}, format="json", **h2
+                )
+                self.assertEqual(r2.status_code, 400)
+                self.assertIn("sold out", str(r2.data))
+
+        # After TTL expires (5m01s), no Beat needed: Shopper 2 automatically gets the released unit
+        with override_settings(STOCK_HOLD_MINUTES=5), mock.patch("django.utils.timezone.now", return_value=t0 + timedelta(minutes=5, seconds=1)):
+            r2_add = shopper2.post(
+                f"{self.base}/cart/items/", {"product": str(self.product.pk), "quantity": 1}, format="json", **h2
+            )
+            self.assertEqual(r2_add.status_code, 201, r2_add.data)
+            resv.refresh_from_db()
+            self.assertEqual(resv.status, StockReservation.RELEASED)
+
+            c2_resp = shopper2.post(
+                f"{self.base}/checkout/",
+                {"email": "s2@example.com", "shipping_address": self.address},
+                format="json",
+                **h2,
+            )
+            self.assertEqual(c2_resp.status_code, 201, c2_resp.data)
+            done = shopper2.post(f"{self.base}/checkout/{c2_resp.data['id']}/complete/", **h2)
+            self.assertEqual(done.status_code, 201, done.data)
+
+            item = InventoryItem.objects.get(variant=self.variant, location=self.location)
+            self.assertEqual((item.available, item.committed, item.on_hand), (0, 1, 1))
+
+            # Late payment completion for Shopper 1 refuses & auto-refunds without negative stock
+            self.client_mock.v1.refunds.create.return_value = SimpleNamespace(id="re_expired_hold")
+            self.assertIsNone(stripe_service.finalize(intent(c1), ACCOUNT))
+            item.refresh_from_db()
+            self.assertEqual((item.available, item.committed, item.on_hand), (0, 1, 1))
+            self.assertEqual(Order.objects.count(), 1)
+
+    def test_completed_order_reservation_stays_converted_after_ttl_expires(self):
+        from datetime import timedelta
+        from unittest import mock
+        from django.test import override_settings
+        from django.utils import timezone
+        from apps.inventory import services as inv
+        from apps.inventory.models import InventoryItem, StockReservation
+
+        set_available(self.variant, self.location, 1)
+        t0 = timezone.now()
+        with override_settings(STOCK_HOLD_MINUTES=5), mock.patch("django.utils.timezone.now", return_value=t0):
+            checkout = self.checkout(quantity=1)
+            self.client_mock.v1.payment_intents.create.return_value = intent(checkout, status="requires_payment_method")
+            self.assertEqual(self.client.post(f"{self.base}/checkout/{checkout.pk}/stripe/", **self.h).status_code, 200)
+            order = stripe_service.finalize(intent(checkout), ACCOUNT)
+            self.assertIsNotNone(order)
+            self.assertEqual(StockReservation.objects.get(checkout_id=checkout.pk).status, StockReservation.CONVERTED)
+
+        with mock.patch("django.utils.timezone.now", return_value=t0 + timedelta(hours=2)):
+            self.assertEqual(inv.expire_reservations(), 0)
+            self.assertEqual(inv.release_reservations(checkout.pk), 0)
+            self.assertEqual(inv.sellable_for(self.variant), 0)
+
+        self.assertEqual(StockReservation.objects.get(checkout_id=checkout.pk).status, StockReservation.CONVERTED)
+        item = InventoryItem.objects.get(variant=self.variant, location=self.location)
+        self.assertEqual((item.available, item.committed, item.on_hand), (0, 1, 1))
