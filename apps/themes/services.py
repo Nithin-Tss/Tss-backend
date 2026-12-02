@@ -1490,12 +1490,6 @@ def _new_file(theme, path, content):
     )
 
 
-# Product list code (the card every list renders, and the Product grid section) and the Promotions
-# section: code that doesn't compile is refused (with its line), so the saved version keeps the home page working
-CHECKED_FILES = {"snippets/product-card.liquid", "snippets/product-card-blocks.liquid", "sections/product-grid.liquid",
-                 "sections/promotions.liquid"}
-
-
 def _check_liquid(content):
     try:
         Environment().from_string(content)
@@ -1533,7 +1527,7 @@ def save_file(store_theme, path, content, base_version=None, client="", started_
                                 started_at=started_at)
 
     page_template = PAGE_TEMPLATE_LIQUID.match(path)
-    if path in CHECKED_FILES or page_template:
+    if path.lower().endswith(".liquid"):
         _check_liquid(content)
 
     theme = store_theme.theme
