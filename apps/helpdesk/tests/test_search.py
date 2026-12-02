@@ -101,17 +101,46 @@ class SeedCommandTests(TestCase):
 
         call_command("seed_help_articles", stdout=__import__("io").StringIO())
 
-    def test_seeds_published_guide_articles_and_unpublished_todo_placeholders(self):
+    def test_seeds_published_guide_articles_in_the_right_category(self):
         self.run_seed()
         published = HelpArticle.objects.filter(is_published=True)
-        self.assertGreaterEqual(published.count(), 10)
+        self.assertGreaterEqual(published.count(), 30)
         self.assertTrue(published.filter(slug="create-discount", category="discounts").exists())
-        placeholders = HelpArticle.objects.filter(is_published=False)
-        self.assertEqual({a.category for a in placeholders}, {"store_settings", "payments", "shipping", "domains"})
-        for placeholder in placeholders:
-            self.assertIn("TODO", placeholder.body)  # clearly marked, and never shown to the assistant
-        hits = search.KeywordSearch().search("TODO payments shipping domains store settings", limit=50)
+        self.assertTrue(published.filter(slug="connect-stripe", category="payments").exists())
+        self.assertTrue(published.filter(slug="fulfill-order").exists())
+        self.assertTrue(published.filter(slug="adjust-stock").exists())
+        # Every topic that has a real article gets no placeholder
+        self.assertFalse(HelpArticle.objects.filter(is_published=False).exists())
+
+    def test_a_topic_without_an_article_gets_an_unpublished_todo_placeholder(self):
+        from apps.helpdesk import seeding
+
+        seeding.seed()
+        HelpArticle.objects.filter(category="domains").delete()
+        seeding.seed()  # the guide entry comes back, so no placeholder is needed
+        self.assertFalse(HelpArticle.objects.filter(slug="todo-domains").exists())
+        HelpArticle.objects.filter(category="domains").delete()
+        from unittest import mock
+        with mock.patch.object(seeding.guide, "load", return_value=()):
+            seeding.seed()
+        placeholder = HelpArticle.objects.get(slug="todo-domains")
+        self.assertFalse(placeholder.is_published)
+        self.assertIn("TODO", placeholder.body)
+        hits = search.KeywordSearch().search("TODO domains", limit=50)
         self.assertTrue(all(a.is_published for a in hits))  # the assistant can never answer from placeholder text
+
+    def test_migrate_hook_seeds_by_itself_when_enabled(self):
+        from django.apps import apps
+        from django.test import override_settings
+        from apps.helpdesk import signals
+
+        HelpArticle.objects.all().delete()
+        with override_settings(HELP_AUTO_SEED=False):
+            signals.seed_help_articles(apps.get_app_config("helpdesk"))
+        self.assertEqual(HelpArticle.objects.count(), 0)
+        with override_settings(HELP_AUTO_SEED=True):
+            signals.seed_help_articles(apps.get_app_config("helpdesk"))
+        self.assertTrue(HelpArticle.objects.filter(slug="add-product", is_published=True).exists())
 
     def test_running_it_again_keeps_admin_edits_and_adds_nothing(self):
         self.run_seed()

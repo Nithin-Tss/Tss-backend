@@ -77,6 +77,14 @@ class ProductInUse(Exception):
     """The product, or one of its variants, is referenced by orders or inventory."""
 
 
+class StockConfirmationRequired(ProductInUse):
+    """Some of the products to delete have stock, and the caller did not confirm that it goes with them."""
+
+    def __init__(self, count):
+        self.count = count
+        super().__init__(f"{count} product(s) have stock")
+
+
 NO_PRICE_MESSAGE = "Enter a price for every option before making this product active."
 
 
@@ -670,10 +678,15 @@ def _delete_unused_uploads(store_id, urls):
         cache.delete(f"theme-image:{image_id}")  # a deleted picture is no longer served
 
 
-def delete_product(product):
-    """Delete a product and everything hanging off it, or raise ProductInUse (nothing is removed then)."""
+def delete_product(product, confirm_stock=False):
+    """Delete a product and everything hanging off it, or raise ProductInUse / StockConfirmationRequired."""
     try:
         with transaction.atomic():
+            if _protected_product_ids([product.pk], ignore=STOCK_MODELS):
+                raise ProductInUse("This product is used by orders or inventory. Set it to Draft instead.")
+            if _products_with_stock([product.pk]) and not confirm_stock:
+                raise StockConfirmationRequired(1)
+            _clear_stock_for_products([product.pk])
             urls = list(product.images.values_list("url", flat=True))
             product.product_collections.all().delete()
             product.product_tags.all().delete()
@@ -684,14 +697,6 @@ def delete_product(product):
             _delete_unused_uploads(product.store_id, urls)
     except ProtectedError:
         raise ProductInUse("This product is used by orders or inventory. Set it to Draft instead.")
-
-
-class StockConfirmationRequired(Exception):
-    """Some of the products to delete have stock, and the caller did not confirm that it goes with them."""
-
-    def __init__(self, count):
-        self.count = count
-        super().__init__(f"{count} product(s) have stock")
 
 
 # The only PROTECT references a delete may clear on its own: a product's stock levels and stock history
@@ -724,13 +729,20 @@ def _protected_product_ids(ids, ignore=(), only=None):
 
 
 def _products_with_stock(product_ids):
-    """Ids among `product_ids` with a stock level or stock history on one of their variants."""
+    """Ids among `product_ids` with non-zero stock levels or stock history on one of their variants."""
     from apps.inventory.models import InventoryHistory, InventoryItem
 
-    found = set()
-    for model in (InventoryItem, InventoryHistory):
-        found.update(model.objects.filter(variant__product__in=product_ids)
-                     .values_list("variant__product_id", flat=True).distinct())
+    found = set(
+        InventoryItem.objects.filter(variant__product__in=product_ids)
+        .exclude(Q(available=0) & Q(committed=0) & Q(unavailable=0) & Q(on_hand=0) & Q(incoming=0))
+        .values_list("variant__product_id", flat=True)
+        .distinct()
+    )
+    found.update(
+        InventoryHistory.objects.filter(variant__product__in=product_ids)
+        .values_list("variant__product_id", flat=True)
+        .distinct()
+    )
     return found
 
 
