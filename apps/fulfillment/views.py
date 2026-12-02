@@ -34,7 +34,10 @@ class FulfillmentViewSet(
         data = FulfillSerializer(data=request.data, context={"request": request})
         data.is_valid(raise_exception=True)
         v = data.validated_data
-        fulfillment = services.fulfill(v["order"], v.get("items"), v.get("delivery_method") or None, user=request.user)
+        fulfillment = services.fulfill(
+            v["order"], v.get("items"), v.get("delivery_method") or None, user=request.user,
+            carrier=v.get("carrier"), tracking_number=v.get("tracking_number"), tracking_url=v.get("tracking_url"),
+        )
         return Response(
             FulfillmentSerializer(self.get_queryset().get(pk=fulfillment.pk)).data,
             status=status.HTTP_201_CREATED,

@@ -3073,6 +3073,20 @@ def storefront_checkout(request, store_slug):
                 msg = _first_message(getattr(e, "detail", str(e)))
                 return JsonResponse({"error": msg}, status=400)
 
+        if action == "save_contact":
+            # Background autosave as the shopper types their email (BUG-047): saves it on the
+            # checkout right away, so an abandoned-checkout record has it even when the shopper
+            # never reaches "Place order". Reuses start_checkout/email exactly as placing an order
+            # does - no new field, no new endpoint.
+            if cart is None or not cart.items.filter(is_deleted=False).exists():
+                return JsonResponse({"error": "Your cart is empty."}, status=400)
+            try:
+                commerce_services.start_checkout(cart, email=(data.get("email") or "").strip().lower())
+            except Exception as e:
+                msg = _first_message(getattr(e, "detail", str(e)))
+                return JsonResponse({"error": msg}, status=400)
+            return JsonResponse({"success": True})
+
         # Place order
         if cart is None or not cart.items.filter(is_deleted=False).exists():
             if is_json:
@@ -3524,6 +3538,83 @@ def _give_cart_cookie(response, request, store, html, markers=("data-cart-sessio
         response.content = html.replace(f'data-visit-cart="{pending[0]}"', 'data-visit-cart=""', 1)
 
 
+_CHECKOUT_AUTOSAVE_MARKER = "data-checkout-root"
+_CART_SESSION_RE = re.compile(r'data-cart-session="([^"]*)"')
+
+# Saves the shopper's email onto the checkout as they type it (BUG-047), independent of the theme's
+# own files: an existing store's checkout section is its own frozen database copy (installed once
+# from the starter - apps/themes/services.py get_store_theme), so editing the starter's .liquid file
+# never reaches a store that already has a theme. Injected the same way _with_visit_beacon augments
+# every storefront page, gated on the checkout section's own data-checkout-root marker (the same
+# attribute the section's own script already depends on to find its root, so it's never missing on
+# a real checkout page and never present on any other page).
+_CHECKOUT_AUTOSAVE_TEMPLATE = """<script data-checkout-autosave>
+(function () {
+  var session = "__CART__";
+  var url = "__URL__";
+  var lastSent = "";
+  var EMAIL_PATTERN = /^[A-Za-z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\\.[A-Za-z]{2,}$/;
+
+  function findEmailInput() {
+    var form = document.getElementById("checkout-form");
+    var scope = form || document;
+    return scope.querySelector("#checkout-email")
+      || scope.querySelector('input[name="email"][type="email"]')
+      || scope.querySelector('input[type="email"]');
+  }
+
+  function save(value) {
+    value = (value || "").trim().toLowerCase();
+    if (!session || !value || value.length > 254 || value === lastSent || !EMAIL_PATTERN.test(value)) return;
+    lastSent = value;
+    fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json", "X-Cart-Session": session },
+      body: JSON.stringify({ action: "save_contact", email: value })
+    }).catch(function () {});
+  }
+
+  function attach() {
+    var input = findEmailInput();
+    if (!input || input.getAttribute("data-autosave-bound")) return;
+    input.setAttribute("data-autosave-bound", "1");
+    var timer = null;
+    input.addEventListener("input", function () {
+      clearTimeout(timer);
+      timer = setTimeout(function () { save(input.value); }, 800);
+    });
+    input.addEventListener("blur", function () {
+      clearTimeout(timer);
+      save(input.value);
+    });
+    // Browser/password-manager autofill fires "change" (sometimes without "input")
+    input.addEventListener("change", function () {
+      clearTimeout(timer);
+      save(input.value);
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", attach);
+  } else {
+    attach();
+  }
+})();
+</script>"""
+
+
+def _with_checkout_autosave(html, store, request):
+    """Inject the checkout-email autosave script, only into a page that has the checkout section."""
+    if not isinstance(html, str) or _CHECKOUT_AUTOSAVE_MARKER not in html or "data-checkout-autosave" in html:
+        return html
+    match = _CART_SESSION_RE.search(html)
+    session = (match.group(1) if match else "").replace('"', "").replace("\\", "")
+    url = f"{shop_url(store)}/checkout/".replace('"', "").replace("\\", "")
+    script = _CHECKOUT_AUTOSAVE_TEMPLATE.replace("__CART__", session).replace("__URL__", url)
+    updated, found = re.subn(r"</body>", lambda m: script + m.group(0), html, count=1, flags=re.IGNORECASE)
+    return updated if found else html + script
+
+
 def _storefront_response(html, status=200, request=None, store=None):
     if isinstance(html, (HttpResponse, JsonResponse)):
         return html
@@ -3536,6 +3627,7 @@ def _storefront_response(html, status=200, request=None, store=None):
     if request is not None and store is not None:
         html = privacy.inject(html, store, request)
         html = fx_storefront.inject(html, store, request)
+        html = _with_checkout_autosave(html, store, request)
     response = HttpResponse(html, status=status)
     response["Content-Security-Policy"] = (
         "sandbox allow-scripts allow-forms "

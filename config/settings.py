@@ -416,6 +416,7 @@ CORS_ALLOW_HEADERS = [
     'x-store-id',
     'x-api-key',
     'x-theme-id',
+    'x-cart-session',
 ]
 # The public storefront (/s/<store>/...) runs sandboxed (origin "null") and its cart endpoints answer
 # CORS themselves (apps/themes/views.py CART_API_HEADERS). Leave them out of django-cors-headers, which

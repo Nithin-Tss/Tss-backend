@@ -48,6 +48,9 @@ class Profile:
     run_tool: Callable
     model: Callable = lambda: None
     fallback: Callable = _fallback
+    # True: the model's first response to the first message of a conversation must be a tool call, never a bare
+    # answer. Guards against a bare-knowledge guess before anything has been looked up (see help_agent.HELP).
+    require_tool_first: bool = False
 
 
 PAGE_BUILDER = Profile(
@@ -55,11 +58,11 @@ PAGE_BUILDER = Profile(
 )
 
 
-def _chat(profile, messages, definitions):
+def _chat(profile, messages, definitions, tool_choice=None):
     model = profile.model()
     if model:
-        return llm.chat(messages, definitions, model=model)
-    return llm.chat(messages, definitions)
+        return llm.chat(messages, definitions, model=model, tool_choice=tool_choice)
+    return llm.chat(messages, definitions, tool_choice=tool_choice)
 
 
 def run(ctx, history, message, profile=PAGE_BUILDER):
@@ -73,10 +76,12 @@ def run(ctx, history, message, profile=PAGE_BUILDER):
     definitions = profile.tool_definitions()
     failures = calls_made = 0
     reply = None
+    force_first_tool = profile.require_tool_first and not history
 
     for iteration in range(1, MAX_ITERATIONS + 1):
+        tool_choice = "required" if (iteration == 1 and force_first_tool) else None
         try:
-            answer = _chat(profile, messages, definitions)
+            answer = _chat(profile, messages, definitions, tool_choice=tool_choice)
         except llm.LLMError as error:
             if not ctx.changes:
                 raise
