@@ -96,6 +96,24 @@ def payment_refunded(payment, refunded):
         ], [email])
 
 
+def order_fulfilled(fulfillment):
+    """No settings toggle exists for this event (adding one needs a migration), so it always
+    sends when the customer has an email, same as shipment_delivered defaults to on."""
+    order = fulfillment.order
+    email = customer_email(order)
+    if not email:
+        return
+    store, config = order.store, get_settings(order.store)
+    tracking = ((order.metadata or {}).get("fulfillment_tracking") or {}).get(str(fulfillment.id)) or {}
+    lines = [f"Your order {order.order_number} from {store.store_name} has been fulfilled and is on its way."]
+    carrier_bits = [tracking.get("carrier"), tracking.get("tracking_number")]
+    if any(carrier_bits):
+        lines.append("Tracking: " + " ".join(b for b in carrier_bits if b))
+    if tracking.get("tracking_url"):
+        lines.append(tracking["tracking_url"])
+    send(store, config, f"Order {order.order_number} has shipped", lines, [email])
+
+
 def shipment_delivered(shipment):
     order = shipment.fulfillment.order
     email = customer_email(order)

@@ -4,6 +4,7 @@ import logging
 from django.dispatch import receiver
 
 from apps.delivery.services import shipment_delivered
+from apps.fulfillment.services import order_fulfilled
 from apps.orders.services import order_cancelled, order_placed
 from apps.payments.services import payment_refunded
 
@@ -32,6 +33,11 @@ def on_order_cancelled(sender, order, **kwargs):
 @receiver(payment_refunded)
 def on_payment_refunded(sender, payment, refunded, **kwargs):
     _safely("refund", services.payment_refunded, payment, refunded)
+
+
+@receiver(order_fulfilled)
+def on_order_fulfilled(sender, fulfillment, **kwargs):
+    _safely("order fulfilled", services.order_fulfilled, fulfillment)
 
 
 @receiver(shipment_delivered)

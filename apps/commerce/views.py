@@ -4,6 +4,7 @@ from apps.core.viewsets import StoreScopedGenericViewSet
 
 from .models import Cart, Checkout
 from .serializers import CartSerializer, StaffCheckoutSerializer
+from .services import CHECKOUT_COMPLETED
 
 
 class CartViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, StoreScopedGenericViewSet):
@@ -35,7 +36,7 @@ class CheckoutViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, StoreSco
     def get_queryset(self):
         qs = super().get_queryset()
         if self.request.query_params.get("abandoned") == "true":
-            qs = qs.filter(abandoned_at__isnull=False)
+            qs = qs.filter(abandoned_at__isnull=False).exclude(status=CHECKOUT_COMPLETED)
         if self.request.query_params.get("status"):
             qs = qs.filter(status=self.request.query_params["status"])
         return qs

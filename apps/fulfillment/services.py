@@ -4,6 +4,7 @@ stock (inventory app) and updates the order's fulfillment status (orders app),
 all in one transaction.
 """
 from django.db import transaction
+from django.dispatch import Signal
 from rest_framework.exceptions import ValidationError
 
 from apps.inventory import services as inventory
@@ -13,6 +14,8 @@ from apps.orders.services import CANCELLED, FULFILLED, PARTIAL
 from .models import Fulfillment, FulfillmentItem
 
 DONE = "fulfilled"
+
+order_fulfilled = Signal()  # sender=Fulfillment, fulfillment=...
 
 
 def fulfilled_quantities(order):
@@ -35,7 +38,7 @@ def remaining(order):
 
 
 @transaction.atomic
-def fulfill(order, lines=None, delivery_method=None, user=None):
+def fulfill(order, lines=None, delivery_method=None, user=None, carrier=None, tracking_number=None, tracking_url=None):
     """lines: [{"order_item", "quantity"}], or None for everything left."""
     order = Order.objects.select_for_update().get(pk=order.pk)
 
@@ -75,5 +78,23 @@ def fulfill(order, lines=None, delivery_method=None, user=None):
         )
 
     order.fulfillment_status = FULFILLED if not remaining(order) else PARTIAL
-    order.save(update_fields=["fulfillment_status", "updated_at"])
+
+    tracking = {k: v for k, v in {
+        "carrier": (carrier or "").strip(),
+        "tracking_number": (tracking_number or "").strip(),
+        "tracking_url": (tracking_url or "").strip(),
+    }.items() if v}
+    update_fields = ["fulfillment_status", "updated_at"]
+    if tracking:
+        order.metadata = {
+            **(order.metadata or {}),
+            "fulfillment_tracking": {
+                **((order.metadata or {}).get("fulfillment_tracking") or {}),
+                str(fulfillment.id): tracking,
+            },
+        }
+        update_fields.append("metadata")
+    order.save(update_fields=update_fields)
+
+    transaction.on_commit(lambda: order_fulfilled.send(sender=Fulfillment, fulfillment=fulfillment))
     return fulfillment
