@@ -182,7 +182,7 @@ class AttachmentTests(Base):
         self.assertTrue(MediaAsset.objects.filter(pk=r.json()["id"], store_id=self.store["storeId"]).exists())
         self.assertIn("/s/_img/", r.json()["url"])
         self.assertEqual(self.upload(content=b"plain text").status_code, 400)
-        self.assertEqual(self.upload(content=PNG + b"\x00" * (1024 * 1024)).status_code, 400)
+        self.assertEqual(self.upload(content=PNG + b"\x00" * (2 * 1024 * 1024)).status_code, 400)
 
     def test_the_endpoint_needs_store_membership_not_the_themes_permission(self):
         names = [c.__name__ for c in views.AttachmentView.permission_classes]

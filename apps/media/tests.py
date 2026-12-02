@@ -66,7 +66,7 @@ class MediaAssetApiTest(StoreClientMixin, APITestCase):
     def test_upload_rules(self):
         self.sign_up("rules@example.com", "Rules Shop")
         self.assertEqual(self.upload(content=b"plain text").status_code, 400)
-        self.assertEqual(self.upload(content=PNG + b"\x00" * (1024 * 1024)).status_code, 400)
+        self.assertEqual(self.upload(content=PNG + b"\x00" * (2 * 1024 * 1024)).status_code, 400)
         self.assertEqual(self.client.post("/api/v1/media/", {}, format="multipart").status_code, 400)
         self.assertFalse(MediaAsset.objects.exists())
 

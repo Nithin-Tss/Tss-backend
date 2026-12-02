@@ -224,25 +224,25 @@ class NoHiddenMetadataTests(StoreClientMixin, APITestCase):
 
 
 class SizeLimitTests(StoreClientMixin, APITestCase):
-    """The 1MB limit holds for the uploaded file and for the cleaned file that is kept."""
+    """The 2MB limit holds for the uploaded file and for the cleaned file that is kept."""
 
     def test_a_file_that_grows_when_saved_again_is_squeezed_back_under_the_limit(self):
         from apps.media.images import MAX_IMAGE_SIZE
 
-        source = noisy_image("JPEG", (1600, 1600), 30)  # an upload under 1MB ...
+        source = noisy_image("JPEG", (2300, 2300), 30)  # an upload under 2MB ...
         self.assertLess(len(source), MAX_IMAGE_SIZE)
         buffer = BytesIO()
         open_image(source).save(buffer, format="JPEG", quality=92, optimize=True)
         self.assertGreater(len(buffer.getvalue()), MAX_IMAGE_SIZE)  # ... that would be over it at high quality
         data, _, content_type = clean_image(source)
         self.assertLessEqual(len(data), MAX_IMAGE_SIZE)
-        self.assertEqual((content_type, open_image(data).size), ("image/jpeg", (1600, 1600)))
+        self.assertEqual((content_type, open_image(data).size), ("image/jpeg", (2300, 2300)))
 
     def test_the_media_library_keeps_a_file_within_the_limit(self):
         from apps.media.images import MAX_IMAGE_SIZE
 
         self.sign_up("size2@example.com", "Size Shop Two")
-        source = noisy_image("JPEG", (1600, 1600), 30)
+        source = noisy_image("JPEG", (2300, 2300), 30)
         r = self.client.post("/api/v1/media/", {"image": SimpleUploadedFile("big.jpg", source)}, format="multipart")
         self.assertEqual(r.status_code, 201, r.content)
         self.assertLessEqual(r.json()["file_size"], MAX_IMAGE_SIZE)
@@ -252,8 +252,8 @@ class SizeLimitTests(StoreClientMixin, APITestCase):
         from rest_framework.exceptions import ValidationError
 
         with self.assertRaises(ValidationError) as caught:
-            clean_image(noisy_image("JPEG", (2000, 2000), 30))  # too much detail to fit even at lower quality
-        self.assertEqual(caught.exception.detail["image"], "Image is too large. Maximum size is 1MB per image.")
+            clean_image(noisy_image("JPEG", (2800, 2800), 30))  # too much detail to fit even at lower quality
+        self.assertEqual(caught.exception.detail["image"], "Image is too large. Maximum size is 2MB per image.")
 
     def test_an_animated_webp_keeps_each_frames_display_time(self):
         frames = [Image.new("RGB", (16, 16), colour) for colour in ((255, 0, 0), (0, 255, 0), (0, 0, 255))]

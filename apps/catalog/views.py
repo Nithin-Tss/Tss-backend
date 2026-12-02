@@ -79,7 +79,7 @@ from .services import (
 
 
 
-# Product photos: JPG, PNG or WEBP up to 1MB, checked and cleaned in apps/media/images.py
+# Product photos: JPG, PNG or WEBP up to 2MB, checked and cleaned in apps/media/images.py
 # (MAX_IMAGE_SIZE and image_extension are importable from here as before)
 from apps.media.images import MAX_IMAGE_SIZE, clean_image, image_extension, public_image_url  # noqa: E402,F401
 
@@ -367,7 +367,7 @@ class ProductViewSet(StoreScopedViewSet):
 
         if file.size > MAX_IMAGE_SIZE:
 
-            raise ValidationError({"image": "Image is too large. Maximum size is 1MB per image."})
+            raise ValidationError({"image": "Image is too large. Maximum size is 2MB per image."})
 
 
 

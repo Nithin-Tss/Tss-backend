@@ -62,13 +62,13 @@ def store_image(store_id, data, content_type, original_name, user=None, asset_id
 
 def upload_image(store_id, file, user=None):
     """
-    Validate and clean an uploaded picture (JPG, PNG or WEBP up to 1MB, really decoded and saved again without
+    Validate and clean an uploaded picture (JPG, PNG or WEBP up to 2MB, really decoded and saved again without
     EXIF / GPS data, same rules as product photos), keep it in the database and list it as a media asset. Returns the MediaAsset.
     """
     if file is None:
         raise ValidationError({"image": "Choose an image to upload."})
     if file.size > MAX_IMAGE_SIZE:
-        raise ValidationError({"image": "Image is too large. Maximum size is 1MB per image."})
+        raise ValidationError({"image": "Image is too large. Maximum size is 2MB per image."})
 
     data, _, content_type = clean_image(file.read())
 
