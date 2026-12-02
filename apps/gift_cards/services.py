@@ -89,14 +89,47 @@ def get_by_code(store, raw_code):
     ).first()
 
 
+def conversion_rate(from_currency, to_currency):
+    """Units of `to_currency` per one unit of `from_currency` at the store's exchange rates, or None."""
+    from apps.currency import services as fx
+
+    return fx.get_rate(from_currency, to_currency)
+
+
+def balance_in(card, currency):
+    """The card's current balance expressed in `currency` (converted at the store FX rate if it differs)."""
+    from .currencies import quantize
+
+    if card.currency_code == currency:
+        return card.current_balance
+    rate = conversion_rate(card.currency_code, currency)
+    return quantize(currency, card.current_balance * rate) if rate is not None else Decimal("0")
+
+
+def card_amount_for(card, currency, amount):
+    """
+    What to take off the card, in the card's own currency, to pay `amount` of `currency`. A payment
+    that uses the card's whole converted balance takes the whole balance, so rounding never leaves dust.
+    """
+    from .currencies import quantize
+
+    if card.currency_code == currency:
+        return amount
+    balance = quantize(card.currency_code, card.current_balance)
+    if amount >= balance_in(card, currency):
+        return balance
+    rate = conversion_rate(card.currency_code, currency)
+    return min(quantize(card.currency_code, amount / rate), balance)
+
+
 def problem_with_card(card, currency):
     """Why this card can't pay an order in `currency` right now (a message for the shopper), or None."""
     if card.status != ACTIVE:
         return "This gift card has been deactivated."
     if card.expires_at and card.expires_at <= timezone.now():
         return "This gift card has expired."
-    if card.currency_code != currency:
-        return f"This gift card is in {card.currency_code}; this order is in {currency}."
+    if card.currency_code != currency and conversion_rate(card.currency_code, currency) is None:
+        return f"This gift card is in {card.currency_code} and can't be converted to {currency} right now."
     if card.current_balance <= 0:
         return "This gift card has no balance left."
     return None
@@ -350,24 +383,26 @@ def refund_payment_amount(payment, amount, user=None):
     debits = list(
         GiftCardTransaction.objects.filter(payment=payment, transaction_type="debit").select_related("gift_card")
     )
-    total_debited = sum((-d.amount for d in debits), Decimal("0"))
-    if total_debited <= 0:
+    if sum((-d.amount for d in debits), Decimal("0")) <= 0:
         logger.warning("Gift card payment %s refunded but no debit is on record to credit back", payment.pk)
         return
     # Checked before anything moves, so a card that can't take the money stops the whole refund
     for debit in debits:
         check_can_receive_refund(debit.gift_card)
+    # `amount` is in the payment's (order) currency; each debit is in its card's own currency, so a
+    # card in another currency gets back the same share of what it paid, at the rate it paid at.
     amount = Decimal(str(amount))
-    remaining = amount
-    for i, debit in enumerate(debits):
-        share = amount if i == len(debits) - 1 else (-debit.amount / total_debited * amount).quantize(Decimal("0.001"))
-        share = min(share, remaining, -debit.amount)
+    ratio = min(amount / payment.amount, Decimal(1)) if payment.amount else Decimal(0)
+    from .currencies import quantize
+
+    for debit in debits:
+        share = -debit.amount if ratio >= 1 else quantize(debit.gift_card.currency_code, -debit.amount * ratio)
+        share = min(share, -debit.amount)
         if share > 0:
             change_balance(
                 debit.gift_card, share, kind="credit", payment=payment,
                 order=debit.order, reason="Refunded", user=user,
             )
-            remaining -= share
 
 
 def check_can_receive_refund(card):
