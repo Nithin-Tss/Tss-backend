@@ -39,6 +39,10 @@ SESSION_CLAIM = "sid"
 # Keys inside the session row
 SESSION_USER = "jwt_user_id"
 SESSION_REFRESH_JTI = "jwt_refresh_jti"
+SESSION_PREV_JTI = "jwt_prev_refresh_jti"  # the refresh token just replaced, for a short grace window
+SESSION_PREV_AT = "jwt_prev_refresh_at"
+SESSION_LAST_PAIR = "jwt_last_pair"  # the pair issued by the last refresh, resent on a replay in the window
+REFRESH_REPLAY_GRACE_SECONDS = 30
 SESSION_STARTED = "jwt_started_at"  # unix time of sign-in: the fixed limit counts from here
 
 SessionStore = import_module(settings.SESSION_ENGINE).SessionStore
@@ -102,13 +106,22 @@ def issue_tokens(user, remember_me=False, session=None):
     if remember_me:
         refresh[REMEMBER_CLAIM] = True
 
+    pair = {"access": str(refresh.access_token), "refresh": str(refresh)}
+
     # Only this refresh token may be used next; the row lives as long as it.
+    # The one it replaces stays replayable for a few seconds: a tab that was closed or lost
+    # the response before saving the new pair retries with the old one (see refresh_tokens).
+    previous = session.get(SESSION_REFRESH_JTI)
+    if previous:
+        session[SESSION_PREV_JTI] = previous
+        session[SESSION_PREV_AT] = now
+        session[SESSION_LAST_PAIR] = pair
     session[SESSION_REFRESH_JTI] = refresh["jti"]
     session.set_expiry(max(1, int(lifetime.total_seconds())))
     session.save()
 
     # The access token copies the custom claims of the refresh token.
-    return {"access": str(refresh.access_token), "refresh": str(refresh)}
+    return pair
 
 
 def refresh_tokens(raw_refresh):
@@ -145,6 +158,16 @@ def refresh_tokens(raw_refresh):
 
         if constant_time_compare(session.get(SESSION_REFRESH_JTI, ""), old["jti"]):
             return issue_tokens(user, remember_me=bool(old.get(REMEMBER_CLAIM)), session=session)
+
+        # Replay of the token that was just replaced (two tabs, or a lost response):
+        # hand back the pair already issued instead of ending the sign-in.
+        pair = session.get(SESSION_LAST_PAIR)
+        if (
+            pair
+            and constant_time_compare(session.get(SESSION_PREV_JTI, ""), old["jti"])
+            and time.time() - session.get(SESSION_PREV_AT, 0) <= REFRESH_REPLAY_GRACE_SECONDS
+        ):
+            return pair
 
         reused = True
 
