@@ -158,3 +158,237 @@ steps:
 3. Click "Publish" on it.
 4. Confirm the question that appears. It says which theme it replaces.
 note: The theme being replaced stays in your themes as a draft.
+
+## store-settings
+task: Change the store name, contact details, currency, units, time zone or order number format
+keywords: store settings, store name, store email, contact email, phone number, store address, currency, time zone, timezone, units, metric, imperial, weight unit, order number, order id, prefix, suffix, general settings
+open: settings
+steps:
+1. Open Settings. "General" is the first page.
+2. Under "Business details", set "Store name", "Store email", "Phone number" and "Store address".
+3. Under "Store defaults", choose "Unit system" ("Metric system" or "Imperial system"), "Default weight unit" (Kilogram, Gram, Pound or Ounce) and "Time zone".
+4. Under "Order ID format", set "Prefix" and "Suffix" to change how order numbers look.
+5. Save your changes.
+note: "Store email" is the address used to contact your store. The store name is shown in your header when "Logo text" is empty.
+
+## connect-stripe
+task: Connect Stripe to accept card payments
+keywords: stripe, payments, accept payments, card payments, credit card, payment gateway, publishable key, secret key, webhook secret, connect stripe, take payments, checkout payments
+open: settings_payments
+steps:
+1. Open Settings and click "Payments".
+2. In the "Stripe" section, enter your "Publishable key" and "Secret key" from your Stripe dashboard.
+3. Optional: enter the "Webhook signing secret (optional)".
+4. Click "Verify and connect". The button says "Verifying with Stripe…" while it checks the keys.
+note: Payments go straight to your own Stripe account. If you see "Keys verified, but this Stripe account can't take payments yet", finish setting up the account in your Stripe dashboard. Never share your secret key in chat.
+
+## bank-payout
+task: Add the bank account where payouts are sent
+keywords: bank account, payout, payouts, bank details, iban, bic, swift, ifsc, routing number, sort code, account number, receive money, withdraw
+open: settings_payments
+steps:
+1. Open Settings and click "Payments".
+2. In the "Bank account payout" section, choose your country or region. The fields change to match that country's banking rules.
+3. Enter the "Account holder", bank name and account details, and re-enter the account number or IBAN to confirm it.
+4. Choose the "Currency".
+5. Click "Save bank details". If no account is added yet, click "Add bank account".
+note: The full account number is stored securely and is never shown in full in the browser.
+
+## shipping-charges
+task: Set the shipping charge and free shipping
+keywords: shipping charge, shipping cost, shipping price, flat rate, free shipping, free shipping threshold, delivery charge, shipping fee, minimum order for free shipping
+open: settings_shipping
+steps:
+1. Open Settings and click "Shipping and delivery".
+2. Under "Shipping charges", set "Flat rate". It is used when no rate in "Rates by country and weight" fits the order.
+3. To offer free shipping, enter an amount in "Free shipping from". Free shipping applies once the order total, after discounts, reaches it. Leave it empty for no free shipping.
+4. Click "Save".
+note: Only people with permission to manage shipping can change these.
+
+## shipping-rates
+task: Add shipping rates by country and weight
+keywords: shipping rates, shipping zones, rate by country, rate by weight, weight based shipping, international shipping, country shipping, delivery rates
+open: settings_shipping
+steps:
+1. Open Settings and click "Shipping and delivery".
+2. Under "Rates by country and weight", enter the "Country". Leave it blank to apply the rate anywhere.
+3. Enter the weight range with "From" and "Under", and the "Price".
+4. Click "Add rate".
+note: Weights use your store's default weight unit (see "General" settings). A rate that fits the order is used instead of the flat rate.
+
+## local-delivery-carriers
+task: Set up local delivery or connect a courier
+keywords: local delivery, own drivers, van, courier, carrier, third party carrier, tracking, tracking link, delivery partner, shipping partner
+open: settings_shipping
+steps:
+1. Open Settings and click "Shipping and delivery".
+2. For your own drivers or vans, go to "Local delivery", type a name such as "Our van" and click "Add local delivery". When you ship an order you name the driver.
+3. For a courier, go to "Third-party carriers" and choose the carrier under "Connect a carrier".
+4. Enter a name and the connection details, optionally a "Tracking link", then click "Save connection".
+5. Use "Edit connection" or "Deactivate" later if you need to change or pause it.
+note: Leave a field blank to keep what is already saved. Orders ship from your locations; use "Manage" under "Shipping origin" to see them.
+
+## taxes
+task: Set up taxes
+keywords: tax, taxes, vat, gst, sales tax, tax rate, default tax rate, prices include tax, tax shipping, tax by country, tax by state
+open: settings_taxes
+steps:
+1. Open Settings and click "Taxes and duties".
+2. Under "Store defaults", set "Default tax rate (%)". It is used when no rate below matches the customer's address.
+3. Tick "Prices include tax" if your prices already contain tax. Tax is then shown at checkout but not added to the total.
+4. Tick "Charge tax on shipping" to tax shipping fees at the same rate. Click "Save".
+5. For different rates by place, go to "Rates by destination", enter a name (for example VAT), the country, optionally the state or region, and the rate, then click "Add rate".
+note: Only people with permission to manage tax can change these.
+
+## checkout-settings
+task: Change what customers fill in at checkout
+keywords: checkout, checkout settings, guest checkout, require login, require sign in, full name, company name, address line 2, phone number at checkout, marketing opt-in, customer information
+open: settings_checkout
+steps:
+1. Open Settings and click "Checkout".
+2. To make customers sign in first, tick "Require customers to sign in to their account before checkout".
+3. Under "Customer information", set "Full name", "Company name", "Address line 2" and "Shipping address phone number" to "Don't include", "Optional" or "Required" as offered.
+4. Under "Marketing opt-in", choose whether the sign-up checkbox is hidden or shown, unchecked or preselected.
+5. Save your changes.
+note: Checkout language is managed under "Languages" in Settings.
+
+## connect-domain
+task: Connect a custom domain to your store
+keywords: domain, custom domain, connect domain, dns, cname, a record, ssl, primary domain, make primary, godaddy, namecheap, cloudflare, remove domain, point domain
+open: settings_domains
+steps:
+1. Open Settings and click "Domains".
+2. Click "Connect existing".
+3. Type your domain, for example shop.example.com, and choose whether it is for the "Online Store" or the "Customer Account".
+4. Click "Connect", then add the DNS records shown (Type, Name / Host, Value / Points to) at your domain provider. Instructions are given for GoDaddy, VentraIP, Namecheap, Cloudflare and other providers.
+5. Wait for DNS to update. The domain shows "Connected" once the records resolve; "Invalid DNS" means a record is wrong or missing.
+6. To use it as the main address, use "Make primary" on that domain.
+note: With Cloudflare set the proxy to DNS only (grey cloud) so the SSL certificate can be issued. Use "DNS setup" on a domain to see its records again and "Remove" to disconnect it. "Transfer domain" is not available yet; keep the domain at your registrar and use "Connect existing".
+
+## add-collection
+task: Create a collection of products
+keywords: collection, collections, category, group products, smart collection, automated collection, manual collection, add collection, new collection, product group
+open: collections
+steps:
+1. Open "Collections" and click "Add collection".
+2. Enter the title and description.
+3. Under "Collection type" choose "Manual" to pick products one by one, or "Automated" to add products by conditions.
+4. For Manual, click "Add products" and tick the products. For Automated, add conditions (for example Vendor or Product type) and choose whether products must match "all conditions" or "any condition".
+5. Optional: under "Search engine listing" set the "Page title", "Meta description" and "URL handle".
+6. Click "Save".
+note: "Include products from collections" lets a collection also show the products of other collections.
+
+## add-customer
+task: Add a customer
+keywords: customer, add customer, new customer, create customer, customer details, customer address, customer tags, customer notes, tax exempt
+open: add_customer
+steps:
+1. Open "Customers" and click "Add customer".
+2. Under "Customer overview", enter "First name", "Last name", "Language" and a phone number. At least a name or an email is needed.
+3. Tick "Customer agreed to receive marketing emails." only if they gave permission.
+4. Optional: under "Default address" click "Add address" and fill it in.
+5. Under "Tax details", choose "Collect tax", "Don't collect tax" or "Exempt".
+6. Optional: add "Notes" (private) and "Tags", then click "Save".
+note: Notes are private and are not shown to the customer.
+
+## create-order
+task: Create an order yourself
+keywords: create order, new order, manual order, phone order, add order, order for customer, draft order, take an order
+open: create_order
+steps:
+1. Open "Orders" and click "Create order".
+2. Add the products and the customer, and fill in the order details on that page.
+3. Save the order. It then appears in the "Orders" list.
+note: To find an order later, use "Search and filter" at the top of the "Orders" list.
+
+## fulfill-order
+task: Mark an order as shipped (fulfil it)
+keywords: fulfill order, fulfil order, fulfillment, ship order, mark as fulfilled, mark as shipped, shipped, delivery method, shipping label, unfulfilled, dispatch
+open: orders
+steps:
+1. Open "Orders" and click the order.
+2. In the unfulfilled items section, click "Mark as fulfilled".
+3. In "Fulfill items", enter the "Delivery Method", for example Standard Shipping, Express or In-store Pickup.
+4. Click "Confirm fulfillment". Inventory is updated automatically.
+note: The order then shows "Fulfilled" and the items move to a fulfilment group. "Create shipping label" is also offered next to "Mark as fulfilled".
+
+## collect-payment
+task: Record a payment received for an order
+keywords: collect payment, record payment, mark as paid, payment pending, cash on delivery, cod, bank transfer, paid, unpaid, partially paid, send invoice
+open: orders
+steps:
+1. Open "Orders" and click the order. Its payment status shows as "Payment pending" or "Partially paid".
+2. In the payment card, click "Collect payment".
+3. Enter the amount, choose the method ("Manual / Cash on Delivery", "Credit Card", "Bank Transfer" or "Cash"), and optionally a "Reference / Transaction ID".
+4. Save it to record the payment.
+note: To ask the customer to pay, click "Send invoice" on a pending order instead.
+
+## refund-order
+task: Refund an order
+keywords: refund, refund order, give money back, partial refund, refund amount, refund to gift card, refund reason, return money, damaged goods
+open: orders
+steps:
+1. Open "Orders" and click the order.
+2. Click "Refund".
+3. Enter the "Refund Amount", choose a reason ("Order canceled", "Customer request", "Damaged goods", "Defective product" or "Other"), and which payment the money goes back to (for example the original payment method or a gift card).
+4. Click "Refund amount".
+note: The order then shows "Refunded" or "Partially refunded". A gift card that is deactivated or expired cannot receive a refund.
+
+## cancel-order
+task: Cancel an order
+keywords: cancel order, cancel, cancelled, canceled, stop order, void order, release stock
+open: orders
+steps:
+1. Open "Orders" and click the order.
+2. Click "More actions", then "Cancel order".
+3. Read the warning, then click "Cancel Order". Click "Keep Order" to go back.
+note: Cancelling releases the committed inventory back to available stock and cannot be undone.
+
+## adjust-stock
+task: Change how many units of a product you have in stock
+keywords: inventory, stock, adjust stock, update stock, stock quantity, quantity, available, on hand, add stock, received stock, correction, restock, set stock
+open: inventory
+steps:
+1. Open "Inventory". Each product shows "Unavailable", "Committed", "Available", "On hand" and "Incoming".
+2. Click the quantity you want to change in the "Available" or "On hand" column.
+3. Choose "Set to" to type the new total, or "Add" to add or remove units.
+4. Choose the "Reason for adjustment": "Correction", "Inventory count", "Received", "Damaged", "Returned" or "Promotion". Add a "Note (optional)" if you like.
+5. Confirm the change. Use "View history" to see past changes.
+note: "On hand" is Available + Committed + Unavailable. "Committed" is held for open orders and "Incoming" is on the way to your location.
+
+## set-aside-stock
+task: Set aside stock that cannot be sold
+keywords: unavailable, set aside, damaged stock, quality control, safety stock, hold stock, put back, reserve stock
+open: inventory
+steps:
+1. Open "Inventory" and click the "Unavailable" quantity of the product.
+2. Enter the "Quantity to set aside" and choose the reason: "Damaged", "Quality control", "Safety stock" or "Other".
+3. Click "Set aside". Use "Put back" later to make units available again.
+
+## import-export-inventory
+task: Import or export stock levels
+keywords: import inventory, export inventory, csv, spreadsheet, bulk stock update, download stock, upload stock, stock levels file
+open: inventory
+steps:
+1. Open "Inventory".
+2. Click "Export" to download your current stock levels.
+3. To update many products at once, click "Import" and choose your file in "Import inventory". Match each column of your file to a field, or choose "Don't import" for columns you do not need.
+
+## stock-count
+task: Count your physical stock
+keywords: stock count, stock counts, cycle count, physical inventory, audit stock, reconcile, count sheet, stocktake, stock take
+open: inventory
+steps:
+1. Open "Inventory" and click "Stock counts".
+2. Download the "Physical inventory count sheet" to count in person. It lists every product variant with its current level.
+3. Click "Start count session".
+note: Use "Stock counts" to audit and reconcile physical inventory across locations.
+
+## filter-inventory
+task: Find products that are low or out of stock
+keywords: low stock, out of stock, in stock, filter inventory, search inventory, committed, unavailable, find product stock
+open: inventory
+steps:
+1. Open "Inventory".
+2. Use the stock filter to choose "In stock", "Out of stock", "Low stock (≤ 5)", "Committed" or "Unavailable".
+3. Use "Search and filter" to find a product by name.

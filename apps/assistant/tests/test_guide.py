@@ -139,7 +139,7 @@ class AdminHelpToolTests(SimpleTestCase):
 class ActionWhitelistTests(SimpleTestCase):
     def test_paths_are_plain_admin_routes(self):
         for key, action in actions.ACTIONS.items():
-            self.assertRegex(action.path, r"^/admin/online-store(/[a-z-]+)*$", key)
+            self.assertRegex(action.path, r"^/admin/online-store(/[a-z-]+)*(\?section=[A-Za-z0-9%]+)?$", key)
         self.assertIn("/admin/online-store/customize", [a.path for a in ACTIONS.values()])
 
     def test_only_known_keys_become_buttons(self):

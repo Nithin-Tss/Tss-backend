@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+import sys
 from datetime import datetime, timedelta, timezone as dt_timezone
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -630,5 +631,7 @@ HELP_ASSISTANT_MODEL = os.getenv('HELP_ASSISTANT_MODEL', '')
 # full-text search. Without an API key everything falls back to plain full-text search.
 EMBEDDING_MODEL = os.getenv('EMBEDDING_MODEL', 'openai/text-embedding-3-small')
 HELP_RAG_ENABLED = os.getenv('HELP_RAG_ENABLED', 'true').lower() in ('1', 'true', 'yes')
+# Create the starter help articles after every `migrate` (never in tests). Existing articles are never changed.
+HELP_AUTO_SEED = os.getenv('HELP_AUTO_SEED', 'true').lower() in ('1', 'true', 'yes') and 'test' not in sys.argv
 HELP_RAG_RERANK = os.getenv('HELP_RAG_RERANK', 'false').lower() in ('1', 'true', 'yes')
 REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']['help_assistant'] = os.getenv('HELP_ASSISTANT_THROTTLE_RATE', '60/hour')

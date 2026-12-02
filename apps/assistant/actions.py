@@ -28,6 +28,18 @@ ACTIONS = {
     "discounts": Action("Open Discounts", "/admin/online-store/discounts", "discounts.view"),
     "menus": Action("Open Menus", "/admin/online-store/content/menus", "themes.manage"),
     "pages": Action("Open Pages", "/admin/online-store/pages", "themes.manage"),
+    "orders": Action("Open Orders", "/admin/online-store/orders", "orders.view"),
+    "create_order": Action("Create order", "/admin/online-store/orders/create", "orders.manage"),
+    "inventory": Action("Open Inventory", "/admin/online-store/inventory", "inventory.view"),
+    "collections": Action("Open Collections", "/admin/online-store/collections", "products.view"),
+    "add_customer": Action("Add customer", "/admin/online-store/customers/new", "customers.manage"),
+    # The Settings page has no page-level permission (each section checks its own), so these need none
+    "settings": Action("Open Settings", "/admin/online-store/settings", ""),
+    "settings_payments": Action("Open Payments settings", "/admin/online-store/settings?section=Payments", ""),
+    "settings_checkout": Action("Open Checkout settings", "/admin/online-store/settings?section=Checkout", ""),
+    "settings_shipping": Action("Open Shipping settings", "/admin/online-store/settings?section=Shipping%20and%20delivery", ""),
+    "settings_taxes": Action("Open Tax settings", "/admin/online-store/settings?section=Taxes%20and%20duties", ""),
+    "settings_domains": Action("Open Domains settings", "/admin/online-store/settings?section=Domains", ""),
 }
 
 
@@ -36,7 +48,7 @@ def build_actions(keys, permissions):
     result, seen = [], set()
     for key in keys:
         action = ACTIONS.get(key) if isinstance(key, str) else None
-        if action is None or key in seen or action.permission not in permissions:
+        if action is None or key in seen or (action.permission and action.permission not in permissions):
             continue
         seen.add(key)
         result.append({"label": action.label, "path": action.path})
