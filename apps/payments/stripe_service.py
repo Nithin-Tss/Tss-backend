@@ -205,7 +205,7 @@ def payment_session(checkout):
         commerce._check_available(checkout.store, item.product)  # still Active and on the Online Store
         commerce._check_stock(item.product, item.variant, item.quantity, checkout.pk)
     # Hold the stock while the shopper pays; a hold that runs out is simply re-taken if stock is still there
-    inventory.reserve(checkout.pk, checkout.store_id, [(i.variant, i.quantity) for i in items], STOCK_HOLD)
+    inventory.reserve(checkout.pk, checkout.store_id, [(i.variant, i.quantity) for i in items], inventory.reservation_ttl())
 
     store = checkout.store
     options = {}

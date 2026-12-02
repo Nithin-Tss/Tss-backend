@@ -15,7 +15,13 @@ from apps.catalog.services import published_products
 from apps.discounts import services as discounts
 from apps.discounts.models import Discount, DiscountCode, OrderDiscount
 from apps.customers.models import Customer
-from apps.inventory.services import sellable, sellable_for, sells_without_stock, convert_reservations
+from apps.inventory.services import (
+    convert_reservations,
+    release_reservations,
+    sellable,
+    sellable_for,
+    sells_without_stock,
+)
 from apps.currency import services as fx
 from apps.orders import services as orders
 from apps.orders.models import Order
@@ -172,6 +178,14 @@ def _open_cart(cart):
     return cart
 
 
+def _open_checkout_id(cart):
+    return (
+        Checkout.objects.filter(cart=cart, status=CHECKOUT_OPEN, is_deleted=False)
+        .values_list("pk", flat=True)
+        .first()
+    )
+
+
 def _check_stock(product, variant, quantity, checkout_id=None):
     """
     Tracked stock at 0 is sold out; never sell more than is available. With a checkout id,
@@ -223,7 +237,7 @@ def add_item(cart, product, quantity, variant=None, metadata=None):
         item = CartItem.objects.filter(cart=cart, product=product, variant=variant, is_deleted=False).first()
     wanted = quantity + (item.quantity if item else 0)
     _check_line_limit(product, wanted)
-    _check_stock(product, variant, wanted)
+    _check_stock(product, variant, wanted, _open_checkout_id(cart))
 
     if item:
         item.quantity += quantity
@@ -260,7 +274,7 @@ def set_quantity(cart, item_id, quantity):
         # Only asking for more needs stock: a shopper can always lower a line, even if stock fell below it since
         if quantity > item.quantity:
             _check_line_limit(item.product, quantity)
-            _check_stock(item.product, item.variant, quantity)
+            _check_stock(item.product, item.variant, quantity, _open_checkout_id(cart))
         item.quantity = quantity
         item.save(update_fields=["quantity", "updated_at"])
     return item
@@ -303,16 +317,16 @@ def start_checkout(cart, email=None, shipping_address=None, billing_address=None
 
     if not items:
         raise ValidationError("The cart is empty.")
+    checkout = Checkout.objects.filter(cart=cart, status=CHECKOUT_OPEN, is_deleted=False).first()
+    checkout_id = checkout.pk if checkout else None
     # Stock may have run out since the items were added
     for item in items:
         _check_available(cart.store, item.product)
-        _check_stock(item.product, item.variant, item.quantity)
+        _check_stock(item.product, item.variant, item.quantity, checkout_id)
 
     if cart.currency != cart.store.currency:
         cart.currency = cart.store.currency
         cart.save(update_fields=["currency", "updated_at"])
-
-    checkout = Checkout.objects.filter(cart=cart, status=CHECKOUT_OPEN, is_deleted=False).first()
 
     if checkout is None:
         checkout = Checkout.objects.create(
@@ -330,6 +344,7 @@ def start_checkout(cart, email=None, shipping_address=None, billing_address=None
         )
     else:
         checkout.items.all().delete()
+        release_reservations(checkout.pk, keep_variant_ids=[i.variant_id for i in items if i.variant_id])
 
     subtotal = ZERO
     for item in items:
@@ -905,6 +920,7 @@ def mark_abandoned(store, idle_for):
         flagged = list(stale.select_for_update())
         Checkout.objects.filter(pk__in=[c.pk for c in flagged]).update(abandoned_at=now, recovery_status="pending")
         for checkout in flagged:
+            release_reservations(checkout.pk)
             transaction.on_commit(lambda checkout=checkout: checkout_abandoned.send(sender=Checkout, checkout=checkout))
     return len(flagged)
 

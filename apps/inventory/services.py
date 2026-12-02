@@ -10,6 +10,9 @@ stay consistent and every change leaves a history row.
 - incoming:     ordered from a supplier, not arrived yet
 A variant with no inventory rows is "not tracked": it never blocks a sale.
 """
+from datetime import timedelta
+
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from django.db.models.signals import post_save
@@ -22,6 +25,7 @@ from .models import InventoryHistory, InventoryItem, Location, StockReservation
 
 # Where stock goes when none is chosen (imports) and the store has no location yet
 DEFAULT_LOCATION = "Main warehouse"
+DEFAULT_RESERVATION_MINUTES = 15
 
 # What each reason does to (available, committed, unavailable, incoming), per unit moved.
 # "manual" reasons change available only (on hand follows); the amount may be + or -.
@@ -261,8 +265,15 @@ def sellable(variant):
     return max(InventoryItem.objects.filter(variant=variant).aggregate(total=Sum("available"))["total"] or 0, 0)
 
 
+def reservation_ttl():
+    """Configured checkout stock-hold window from settings.STOCK_HOLD_MINUTES (default 15)."""
+    minutes = getattr(settings, "STOCK_HOLD_MINUTES", DEFAULT_RESERVATION_MINUTES)
+    return timedelta(minutes=minutes)
+
+
 def reserved(variant, exclude_checkout_id=None):
     """Units of `variant` held by live (active, unexpired) checkout reservations, optionally not counting one checkout's."""
+    expire_reservations(variant_ids=[variant.pk])
     qs = StockReservation.objects.filter(variant=variant, status=StockReservation.ACTIVE, expires_at__gt=timezone.now())
     if exclude_checkout_id is not None:
         qs = qs.exclude(checkout_id=exclude_checkout_id)
@@ -482,18 +493,21 @@ def move(variant, source_location, destination, quantity, user_id=None, referenc
 
 
 @transaction.atomic
-def reserve(checkout_id, store_id, lines, ttl):
+def reserve(checkout_id, store_id, lines, ttl=None):
     """
-    Hold stock for a checkout while its shopper pays. `lines` is [(variant, quantity)]; `ttl` a timedelta.
-    Asking again for the same checkout renews and resizes its holds. Untracked variants and variants that
-    continue selling out of stock are never held. Raises ValidationError if another checkout's holds
-    leave too little; nothing is held then.
+    Hold stock for a checkout while its shopper pays. `lines` is [(variant, quantity)]; `ttl` a timedelta
+    (defaults to `reservation_ttl()`). Asking again for the same checkout renews and resizes its holds.
+    Untracked variants and variants that continue selling out of stock are never held. Raises ValidationError
+    if another checkout's holds leave too little; nothing is held then.
     """
+    if ttl is None:
+        ttl = reservation_ttl()
     wanted = {}
     for variant, quantity in lines:
         if variant is not None and quantity > 0:
             wanted[variant.pk] = (variant, wanted.get(variant.pk, (variant, 0))[1] + quantity)
     lock_stock(store_id, list(wanted))  # one fixed order, so two checkouts can't deadlock each other
+    expire_reservations(variant_ids=list(wanted))
     expires_at = timezone.now() + ttl
     held = []
     for variant, quantity in wanted.values():
@@ -527,13 +541,29 @@ def convert_reservations(checkout_id):
     return _finish(checkout_id, StockReservation.CONVERTED)
 
 
-def release_reservations(checkout_id):
+def release_reservations(checkout_id, keep_variant_ids=None):
     """Payment failed, was cancelled or the shopper left: give the held stock back to everyone."""
-    return _finish(checkout_id, StockReservation.RELEASED)
+    qs = StockReservation.objects.filter(checkout_id=checkout_id, status=StockReservation.ACTIVE)
+    if keep_variant_ids is not None:
+        qs = qs.exclude(variant_id__in=list(keep_variant_ids))
+    return qs.update(status=StockReservation.RELEASED, updated_at=timezone.now())
 
 
-def expire_reservations():
-    """Housekeeping: mark holds past their time as released. Returns how many. (Expired holds already stop counting.)"""
-    return StockReservation.objects.filter(status=StockReservation.ACTIVE, expires_at__lte=timezone.now()).update(
-        status=StockReservation.RELEASED, updated_at=timezone.now()
-    )
+def expire_reservations(variant_ids=None, store_id=None):
+    """
+    Mark active holds past their expires_at as released. Returns how many transitioned.
+    Idempotent and safe under concurrency: only ACTIVE rows past expiry are updated;
+    CONVERTED reservations (completed orders) are never touched.
+    """
+    now = timezone.now()
+    qs = StockReservation.objects.filter(status=StockReservation.ACTIVE, expires_at__lte=now)
+    if store_id is not None:
+        qs = qs.filter(store_id=store_id)
+    if variant_ids is not None:
+        ids = [pk for pk in variant_ids if pk is not None]
+        if not ids:
+            return 0
+        qs = qs.filter(variant_id__in=ids)
+    if not qs.exists():
+        return 0
+    return qs.update(status=StockReservation.RELEASED, updated_at=now)
