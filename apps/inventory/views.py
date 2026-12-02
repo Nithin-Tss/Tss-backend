@@ -291,12 +291,11 @@ class TransferViewSet(StoreScopedViewSet):
     @action(detail=True, methods=["post"])
     def receive(self, request, pk=None):
         """Receive a chosen quantity of some or all items. body: {"items": [{"item": id, "quantity": n}, ...]}"""
-        lines = request.data.get("items") or []
-        if not lines:
-            raise ValidationError("Add at least one item to receive.")
-
         with transaction.atomic():
             transfer = self._open()
+            lines = request.data.get("items") or []
+            if not lines:
+                raise ValidationError("Add at least one item to receive.")
             items_by_id = {
                 str(item.pk): item
                 for item in transfer.items.select_for_update().select_related("variant__product")
