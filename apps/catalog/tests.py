@@ -68,6 +68,22 @@ class ProductApiTests(APITestCase):
         self.create(title="Two")
         self.assertEqual(len(self.client.get(URL).json()), 2)
 
+    def test_paged_list_filters_searches_and_sorts_on_the_server(self):
+        self.create(title="Banana", price="30")
+        self.create(title="Apple", price="20", status="draft")
+        self.create(title="Cherry", price="10")
+        r = self.client.get(f"{URL}?page=1&page_size=2&sort=title_asc").json()
+        self.assertEqual([p["title"] for p in r["results"]], ["Apple", "Banana"])
+        self.assertEqual((r["count"], r["total"], r["draft_count"]), (3, 3, 1))
+        r = self.client.get(f"{URL}?page=2&page_size=2&sort=price_desc").json()
+        self.assertEqual([p["title"] for p in r["results"]], ["Cherry"])
+        r = self.client.get(f"{URL}?page=1&status=draft").json()
+        self.assertEqual([p["title"] for p in r["results"]], ["Apple"])
+        r = self.client.get(f"{URL}?page=1&q=cher").json()
+        self.assertEqual(r["count"], 1)
+        self.assertEqual(len(self.client.get(f"{URL}?ids=1&status=active").json()["ids"]), 2)
+        self.assertEqual(self.client.get(f"{URL}?page=9&page_size=2").json()["page"], 2)
+
     def test_patch_keeps_untouched_fields(self):
         p = self.create(vendor="Acme", tags=["x"])
         r = self.client.patch(f"{URL}{p['id']}/", {"title": "Renamed"}, format="json")
@@ -1135,6 +1151,52 @@ class AllProductsStorefrontTests(APITestCase):
         self.assertIn("Old import", self.page("collections/all"))
         self.assertNotIn("Shop only", self.page("collections/all"))  # an owner's choice is kept
         self.assertEqual(kept_off["sales_channels"], [self.channels["pos"]])
+
+
+class ProductXssTests(APITestCase):
+    """Script payloads in a product's title and description never execute in the API output or the storefront."""
+
+    TITLE = "<script>alert(1)</script>"
+    DESCRIPTION = "<img src=x onerror=alert(1)><p>Nice <b>shirt</b></p><script>alert(2)</script>"
+
+    def setUp(self):
+        from apps.tenancy.models import Store
+
+        token, self.store_id = signup(self.client, "xss@example.com")
+        self.client.credentials(HTTP_AUTHORIZATION="Bearer " + token, HTTP_X_STORE_ID=self.store_id)
+        self.slug = Store.objects.get(pk=self.store_id).store_slug
+
+    def create(self):
+        r = self.client.post(
+            URL, {"title": self.TITLE, "status": "active", "price": "10", "sku": "XSS-1", "description": self.DESCRIPTION},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 201, r.content)
+        return r.json()
+
+    def test_description_is_cleaned_when_saved(self):
+        product = self.create()
+        self.assertNotIn("<script", product["description"])
+        self.assertNotIn("onerror", product["description"])
+        self.assertIn("<b>shirt</b>", product["description"])  # real formatting survives
+
+    def test_storefront_runs_no_script(self):
+        product = self.create()
+        for path in ("collections/all", f"products/{product['id']}"):
+            page = self.client.get(f"/s/{self.slug}/{path}").content.decode()
+            self.assertNotIn(self.TITLE, page, path)
+            self.assertNotIn("onerror", page, path)
+            self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page, path)  # the title is shown as text
+
+    def test_storefront_cleans_a_description_stored_before_the_fix(self):
+        from .models import Product
+
+        product = self.create()
+        Product.objects.filter(pk=product["id"]).update(description=self.DESCRIPTION)  # as old rows are
+        page = self.client.get(f"/s/{self.slug}/products/{product['id']}").content.decode()
+        self.assertNotIn("onerror", page)
+        self.assertNotIn("<script>alert(2)", page)
+        self.assertIn("<b>shirt</b>", page)
 
 
 class SoldOutBadgeTests(APITestCase):

@@ -2621,8 +2621,8 @@ def product_drop(product, base_url):
         "url": f"{base_url}/products/{product.id}",
         "vendor": product.vendor or "",
         "product_type": product.product_type or "",
-        # Written by the merchant in the admin rich-text editor.
-        "description": Markup(product.description or ""),
+        # Written in the admin rich-text editor; cleaned on the way out so a stored script never reaches the page.
+        "description": Markup(sanitize_embed(product.description)) if product.description else "",
         "price": min(prices) if prices else None,
         "price_varies": len(set(prices)) > 1,
         "compare_at_price": compare_at,
