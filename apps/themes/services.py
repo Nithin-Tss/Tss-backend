@@ -1491,8 +1491,9 @@ def _new_file(theme, path, content):
 
 
 def _check_liquid(content):
+    markup, _schema_text, _offset = sync.split(content)
     try:
-        Environment().from_string(content)
+        Environment().from_string(markup)
     except LiquidError as error:
         token = getattr(error, "token", None)
         line = sync.line_of(content, token.start_index) if token is not None and token.start_index is not None else None
