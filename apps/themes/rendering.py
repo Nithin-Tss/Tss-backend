@@ -1221,12 +1221,33 @@ body .auth-page.auth-page .auth-field-error{color:var(--accent)!important;font-s
 </style>""")
 
 
-def customer_auth_content(content, mode):
+def _inject_auth_cart(markup, cart_session):
+    """Carry the guest cart id inside storefront login/register forms so sandboxed POSTs preserve it."""
+    if not cart_session:
+        return markup
+    hidden = f'<input type="hidden" name="cart" value="{escape(cart_session)}">'
+
+    def add_field(match):
+        form_tag = match.group(0)
+        return f"{form_tag}{hidden}"
+
+    if re.search(r"""name=["']cart["']""", markup):
+        return markup
+    return re.sub(
+        r"""<form\b[^>]*action=["'][^"']*/account/(?:login|register)[^"']*["'][^>]*>""",
+        add_field,
+        markup,
+        flags=re.IGNORECASE,
+    )
+
+
+def customer_auth_content(content, mode, cart_session=""):
     """Use the active theme variables for account pages, ignoring template-local fixed styling."""
-    if "data-auth-form" in str(content):
+    text = str(content)
+    if "data-auth-form" in text:
         # The auth blocks (snippets/auth-*.liquid) bring their own theme-aware styles and the Sign in / Create account tabs
-        return Markup(content)
-    markup = re.sub(r"<style\b[^>]*>.*?</style\s*>", "", str(content), flags=re.IGNORECASE | re.DOTALL)
+        return Markup(_inject_auth_cart(text, cart_session))
+    markup = re.sub(r"<style\b[^>]*>.*?</style\s*>", "", text, flags=re.IGNORECASE | re.DOTALL)
     if mode == "login":
         heading = re.search(r"<h1\b", markup, flags=re.IGNORECASE)
         if heading:
@@ -1236,7 +1257,7 @@ def customer_auth_content(content, mode):
                 "", before_heading, count=1, flags=re.IGNORECASE | re.DOTALL,
             )
             markup = before_heading + markup[heading.start():]
-    return Markup(markup + str(CUSTOMER_AUTH_CSS))
+    return Markup(_inject_auth_cart(markup + str(CUSTOMER_AUTH_CSS), cart_session))
 
 
 def _collect_fonts(data):
@@ -3416,7 +3437,13 @@ def render_synced_section_fast(store, name, custom_data):
     settings["currency_symbol"] = currency_symbol(store, settings["currency_symbol"])
     base_url = shop_url(store)
     env = _environment({}, base_url, settings["currency_symbol"])
-    context = {"shop": {"name": store.store_name, "url": base_url, "api_url": shop_api_url(store)}, "settings": settings, "template": "index"}
+    context = {
+        "shop": {"name": store.store_name, "url": base_url, "api_url": shop_api_url(store)},
+        "settings": settings,
+        "template": "index",
+        "customer_logged_in": False,
+        "show_sign_in_links": bool(getattr(store, "show_sign_in_links", True)),
+    }
     if "collections" in sync.SYNCED_SECTIONS[name]["context"]:
         context["collections"] = _LazyList(lambda: _nav(store, base_url))
     try:
@@ -3923,14 +3950,61 @@ CUSTOMER_LINK_SCRIPT = r"""<script>
 </script>"""
 
 
+GUEST_CART_LINK_SCRIPT = r"""<script>
+(function () {
+  // Preserve the guest cart session across login/register navigation and form submits inside the sandbox
+  var cartId = %(cart)s, base = %(base)s, here = new URL(location.href);
+  function authUrl(url) {
+    try {
+      var u = new URL(url, here);
+      var prefix = base === "/" ? "" : base;
+      if (u.origin !== here.origin) return null;
+      if (prefix && u.pathname.indexOf(prefix + "/") !== 0) return null;
+      return /\/account\/(?:login|register)\/?$/.test(u.pathname) ? u : null;
+    } catch (e) { return null; }
+  }
+  document.addEventListener("click", function (event) {
+    var link = event.target.closest && event.target.closest("a[href]");
+    if (!link) return;
+    var u = authUrl(link.getAttribute("href"));
+    if (!u || u.searchParams.has("cart")) return;
+    u.searchParams.set("cart", cartId);
+    link.setAttribute("href", u.pathname + u.search + u.hash);
+  }, true);
+  document.addEventListener("submit", function (event) {
+    var form = event.target;
+    if (!form || !form.getAttribute || (form.method || "get").toLowerCase() !== "post") return;
+    var u = authUrl(form.getAttribute("action") || here.href);
+    if (!u || form.querySelector('input[name="cart"]')) return;
+    var input = document.createElement("input");
+    input.type = "hidden"; input.name = "cart"; input.value = cartId;
+    form.appendChild(input);
+  }, true);
+})();
+</script>"""
+
+
+def _append_body_script(html, script):
+    index = html.lower().rfind("</body>")
+    return html + script if index < 0 else html[:index] + script + html[index:]
+
+
 def _with_customer_link(html, token, base_url):
     """A signed-in shopper's token goes along in links and forms (see CUSTOMER_LINK_SCRIPT)."""
     script = CUSTOMER_LINK_SCRIPT % {
         "token": json.dumps(token).replace("</", "<\\/"),
         "base": json.dumps(base_url).replace("</", "<\\/"),
     }
-    index = html.lower().rfind("</body>")
-    return html + script if index < 0 else html[:index] + script + html[index:]
+    return _append_body_script(html, script)
+
+
+def _with_guest_cart_link(html, cart_id, base_url):
+    """Carry the guest cart session id into storefront login/register transitions."""
+    script = GUEST_CART_LINK_SCRIPT % {
+        "cart": json.dumps(cart_id).replace("</", "<\\/"),
+        "base": json.dumps(base_url).replace("</", "<\\/"),
+    }
+    return _append_body_script(html, script)
 
 
 class _CollectionFinder:
@@ -4069,9 +4143,12 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
     if product_drop_:
         product_drop_["details"] = product_details(product, store.field_labels)
     collection_drop = None
-    # The shopper's cart id: the cookie's, or a new one that the view puts in a cookie (see cart.py)
+    if customer is None and request is not None and not editor:
+        from .views import get_storefront_customer
+        customer, customer_user = get_storefront_customer(store, request)
+    # The shopper's cart id: customer's open cart if signed in, else cookie, link, or a new one (see cart.py)
     # (cart_id: given by the customizer's preview, which has no shopper request)
-    cart_session, cart_new = (cart_id, False) if cart_id else cart_data.session_for_page(store, request)
+    cart_session, cart_new = (cart_id, False) if cart_id else cart_data.session_for_page(store, request, customer=customer)
     if request is not None:
         request._resolved_cart_session = cart_session
     if cart_new:
@@ -4276,10 +4353,6 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
     product_json_ld = _product_json_ld(product, product_drop_, store, canonical_url, request) if product else Markup("")
     if product_drop_:
         product_drop_["json_ld"] = product_json_ld
-
-    if customer is None and request is not None and not editor:
-        from .views import get_storefront_customer
-        customer, customer_user = get_storefront_customer(store, request)
 
     cart_lines_data = cart_data.view_data(cart_data.open_cart(store, cart_session), base_url)
     if editor and page == "checkout" and not cart_lines_data.get("lines"):
@@ -4666,7 +4739,7 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
                 ).render(**common)
 
         if customer_page in ("login", "register"):
-            cust_content = customer_auth_content(cust_content, customer_page)
+            cust_content = customer_auth_content(cust_content, customer_page, cart_session=cart_session)
 
         content = Markup("".join((
             str(theme_css(settings, tokens)),
@@ -4725,4 +4798,6 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
     if customer is not None and customer_user is not None and request is not None and not editor:
         from .views import customer_link_token
         page_html = _with_customer_link(page_html, customer_link_token(store, customer_user), base_url)
+    elif cart_session and request is not None and not editor:
+        page_html = _with_guest_cart_link(page_html, cart_session, base_url)
     return page_html

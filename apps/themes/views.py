@@ -3008,12 +3008,13 @@ def _record_checkout_consent(store, request, email, data):
 @_with_cart_cors
 def storefront_checkout(request, store_slug):
     store = get_object_or_404(Store, store_slug=store_slug)
-    cart_session, cart_new = cart_data.session_for_page(store, request)
+    customer, _ = get_storefront_customer(store, request)
+    cart_session, cart_new = cart_data.session_for_page(store, request, customer=customer)
     if cart_new:
         request._cart_session = (cart_session, True)
 
     # Settings > Checkout: shoppers must sign in first
-    if store.checkout_require_login and request.method in ("GET", "POST") and get_storefront_customer(store, request)[0] is None:
+    if store.checkout_require_login and request.method in ("GET", "POST") and customer is None:
         if request.method == "GET":
             return HttpResponseRedirect(f"{shop_url(store)}/account/login?return_to={quote('/checkout')}")
         return JsonResponse({"error": "Sign in to your account to check out."}, status=403)
@@ -3406,7 +3407,11 @@ def _same_address(first, second):
     return all((x or "").strip().lower() == (y or "").strip().lower() for x, y in zip(first, second))
 
 
-def set_storefront_customer_cookie(response, store, user):
+def _cookie_secure(request=None):
+    return request.is_secure() if request is not None else (not settings.DEBUG)
+
+
+def set_storefront_customer_cookie(response, store, user, request=None):
     token = customer_link_token(store, user)
     response.set_cookie(
         customer_cookie_name(store),
@@ -3415,7 +3420,7 @@ def set_storefront_customer_cookie(response, store, user):
         path=f"{shop_url(store)}/",
         httponly=True,
         samesite="Lax",
-        secure=not settings.DEBUG,
+        secure=_cookie_secure(request),
     )
     return token
 
@@ -3429,7 +3434,7 @@ def _restore_customer_cookie(response, request, store):
     (no token in the address) is still signed in. A top-level GET's cookie is kept even from the sandbox."""
     user = getattr(request, "_customer_cookie_user", None)
     if user is not None:
-        set_storefront_customer_cookie(response, store, user)
+        set_storefront_customer_cookie(response, store, user, request=request)
 
 
 _VISIT_BEACON_TEMPLATE = """<script data-visit-beacon data-visit-cart="__CART__">
@@ -3492,6 +3497,13 @@ def _without_visit_beacon(html):
     return _VISIT_BEACON.sub("", html)
 
 
+def _set_cart_cookie(response, store, cart_id, request=None):
+    response.set_cookie(
+        cart_data.cookie_name(store), cart_id, max_age=cart_data.CART_COOKIE_AGE,
+        path=f"{shop_url(store)}/", httponly=True, samesite="Lax", secure=_cookie_secure(request),
+    )
+
+
 def _give_cart_cookie(response, request, store, html, markers=("data-cart-session=",)):
     """Give the browser its cart id, but only for a page that has the cart (see cart.py): `markers` tell.
 
@@ -3504,10 +3516,7 @@ def _give_cart_cookie(response, request, store, html, markers=("data-cart-sessio
         return
     page = _without_visit_beacon(html)
     if any(marker in page for marker in markers):
-        response.set_cookie(
-            cart_data.cookie_name(store), pending[0], max_age=cart_data.CART_COOKIE_AGE,
-            path=f"{shop_url(store)}/", httponly=True, samesite="Lax", secure=not settings.DEBUG,
-        )
+        _set_cart_cookie(response, store, pending[0], request=request)
     else:
         response.content = html.replace(f'data-visit-cart="{pending[0]}"', 'data-visit-cart=""', 1)
 
@@ -3548,6 +3557,60 @@ def _auth_json(request, ok, redirect=None, error=None):
     return reply
 
 
+def _get_or_create_storefront_customer(store, email, first_name="", last_name=""):
+    customer = Customer.objects.filter(store=store, email__iexact=email).first()
+    if customer is None:
+        try:
+            customer = Customer.objects.create(
+                store=store,
+                email=email,
+                first_name=first_name,
+                last_name=last_name,
+                email_subscription_status="not_subscribed",
+            )
+        except IntegrityError:
+            customer = Customer.objects.filter(store=store, email__iexact=email).first()
+    return customer
+
+
+def _extract_guest_cart_id(request, store, return_to=""):
+    pending = getattr(request, "_cart_session", None)
+    return_cart = dict(parse_qsl(urlsplit(return_to or "").query)).get("cart", "")
+    candidates = (
+        pending[0] if pending else "",
+        request.POST.get("cart") or request.POST.get("cart_session") or "",
+        request.headers.get("X-Cart-Session", ""),
+        request.GET.get("cart", ""),
+        request.COOKIES.get(cart_data.cookie_name(store), ""),
+        return_cart,
+    )
+    for raw in candidates:
+        cleaned = cart_data.clean_id(raw)
+        if cleaned:
+            return cleaned
+    return ""
+
+
+def _complete_storefront_auth(request, store, user, customer, return_to):
+    guest_cart_id = _extract_guest_cart_id(request, store, return_to)
+    target_cart = commerce_services.claim_session_cart(store, guest_cart_id, customer)
+    if guest_cart_id and guest_cart_id != target_cart.session_id:
+        cart_data.migrate_guest_wishlist(store, request, guest_cart_id, customer)
+    if target_cart.session_id:
+        parts = urlsplit(return_to)
+        query = [(k, target_cart.session_id if k == "cart" else v) for k, v in parse_qsl(parts.query)]
+        if query:
+            return_to = urlunsplit(parts._replace(query=urlencode(query)))
+
+    response = HttpResponseRedirect(signed_in_url(store, user, return_to))
+    set_storefront_customer_cookie(response, store, user, request=request)
+    if target_cart.session_id:
+        _set_cart_cookie(response, store, target_cart.session_id, request=request)
+    else:
+        _drop_foreign_cart_cookie(response, request, store, customer)
+    return _auth_json(request, True, redirect=response["Location"]) or response
+
+
 @xframe_options_exempt
 @csrf_exempt
 def storefront_login(request, store_slug):
@@ -3586,31 +3649,8 @@ def storefront_login(request, store_slug):
                 error = lockout.locked_message() if lockout.is_locked(email) else "Invalid email or password."
             else:
                 lockout.clear(email)
-                customer = Customer.objects.filter(store=store, email__iexact=user.email).first()
-                if customer is None:
-                    try:
-                        customer = Customer.objects.create(
-                            store=store,
-                            email=user.email,
-                            first_name=user.first_name,
-                            last_name=user.last_name,
-                            email_subscription_status="not_subscribed",
-                        )
-                    except IntegrityError:
-                        customer = Customer.objects.filter(store=store, email__iexact=user.email).first()
-                # Link cart if open
-                pending = getattr(request, "_cart_session", None)
-                cart_id = pending[0] if pending else request.COOKIES.get(cart_data.cookie_name(store))
-                if cart_id:
-                    open_c = cart_data.open_cart(store, cart_id)
-                    if open_c and not open_c.customer:
-                        open_c.customer = customer
-                        open_c.save(update_fields=["customer", "updated_at"])
-
-                response = HttpResponseRedirect(signed_in_url(store, user, return_to))
-                set_storefront_customer_cookie(response, store, user)
-                _drop_foreign_cart_cookie(response, request, store, customer)
-                return _auth_json(request, True, redirect=response["Location"]) or response
+                customer = _get_or_create_storefront_customer(store, user.email, user.first_name, user.last_name)
+                return _complete_storefront_auth(request, store, user, customer, return_to)
 
     if error and (reply := _auth_json(request, False, error=error)):
         return reply
@@ -3668,33 +3708,12 @@ def storefront_register(request, store_slug):
                 elif existing_user.check_password(password):
                     lockout.clear(email)
                     user = existing_user
-                    customer = Customer.objects.filter(store=store, email__iexact=email).first()
-                    if customer is None:
-                        try:
-                            customer = Customer.objects.create(
-                                store=store,
-                                email=email,
-                                first_name=user.first_name or first_name,
-                                last_name=user.last_name or last_name,
-                                email_subscription_status="not_subscribed",
-                            )
-                        except IntegrityError:
-                            customer = Customer.objects.filter(store=store, email__iexact=email).first()
+                    customer = _get_or_create_storefront_customer(
+                        store, email, user.first_name or first_name, user.last_name or last_name
+                    )
                     if newsletter and customer is not None and customer.email_subscription_status != "subscribed":
                         privacy.record_consent(store, customer, request, email=True)
-                    # Link cart if open
-                    pending = getattr(request, "_cart_session", None)
-                    cart_id = pending[0] if pending else request.COOKIES.get(cart_data.cookie_name(store))
-                    if cart_id:
-                        open_c = cart_data.open_cart(store, cart_id)
-                        if open_c and not open_c.customer:
-                            open_c.customer = customer
-                            open_c.save(update_fields=["customer", "updated_at"])
-
-                    response = HttpResponseRedirect(signed_in_url(store, user, return_to))
-                    set_storefront_customer_cookie(response, store, user)
-                    _drop_foreign_cart_cookie(response, request, store, customer)
-                    return _auth_json(request, True, redirect=response["Location"]) or response
+                    return _complete_storefront_auth(request, store, user, customer, return_to)
                 else:
                     lockout.record_failure(email)
                     error = "An account with this email already exists."
@@ -3707,33 +3726,10 @@ def storefront_register(request, store_slug):
                         last_name=last_name,
                         phone=phone,
                     )
-                    customer = Customer.objects.filter(store=store, email__iexact=email).first()
-                    if customer is None:
-                        try:
-                            customer = Customer.objects.create(
-                                store=store,
-                                email=email,
-                                first_name=first_name,
-                                last_name=last_name,
-                                email_subscription_status="not_subscribed",
-                            )
-                        except IntegrityError:
-                            customer = Customer.objects.filter(store=store, email__iexact=email).first()
+                    customer = _get_or_create_storefront_customer(store, email, first_name, last_name)
                     if newsletter and customer is not None and customer.email_subscription_status != "subscribed":
                         privacy.record_consent(store, customer, request, email=True)
-                    # Link cart if open
-                    pending = getattr(request, "_cart_session", None)
-                    cart_id = pending[0] if pending else request.COOKIES.get(cart_data.cookie_name(store))
-                    if cart_id:
-                        open_c = cart_data.open_cart(store, cart_id)
-                        if open_c and not open_c.customer:
-                            open_c.customer = customer
-                            open_c.save(update_fields=["customer", "updated_at"])
-
-                    response = HttpResponseRedirect(signed_in_url(store, user, return_to))
-                    set_storefront_customer_cookie(response, store, user)
-                    _drop_foreign_cart_cookie(response, request, store, customer)
-                    return _auth_json(request, True, redirect=response["Location"]) or response
+                    return _complete_storefront_auth(request, store, user, customer, return_to)
                 except Exception as e:
                     error = str(e) or "Unable to create account. Please try again."
 

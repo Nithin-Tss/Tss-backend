@@ -15,7 +15,7 @@ from urllib.parse import unquote
 from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.test import override_settings
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 
 from apps.core.tests.test_flow import StoreClientMixin
 
@@ -9737,3 +9737,229 @@ class ThemeSettingsPhase2Test(StoreClientMixin, APITestCase):
         _token, other = self.sign_up("other-css@example.com", "Other CSS Store")
         r = self.client.get(f"/s/{other['storeSlug']}/")
         self.assertNotIn("data-tss-custom-css", r.content.decode())
+
+
+class StorefrontCartMergeOnLoginTest(StoreClientMixin, APITestCase):
+    """BUG-056: Guest cart merges safely into existing/new customer cart on login/register without duplication."""
+
+    def setUp(self):
+        self.token, self.store = self.sign_up("cartmerge@example.com", "Cart Merge Store")
+        self.slug = self.store["storeSlug"]
+        self.base = f"/s/{self.slug}"
+        self.api_base = f"/api/v1/storefront/{self.slug}/cart"
+        self.location = self.ok("post", "/api/v1/inventory/locations/", {"name": "Main"}, expect=201)["id"]
+        self.prod_a = self.ok("post", "/api/v1/catalog/products/", {
+            "title": "Canvas Tote", "sku": "TOTE-1", "status": "active", "price": "20.00",
+            "location": self.location, "quantity": 5,
+        }, expect=201)
+        self.prod_b = self.ok("post", "/api/v1/catalog/products/", {
+            "title": "Stone Mug", "sku": "MUG-2", "status": "active", "price": "15.00",
+            "location": self.location, "quantity": 8,
+        }, expect=201)
+        self.prod_c = self.ok("post", "/api/v1/catalog/products/", {
+            "title": "Linen Apron", "sku": "APRON-3", "status": "active", "price": "30.00",
+            "location": self.location, "quantity": 6,
+        }, expect=201)
+        self.shopper = APIClient()
+
+    def _add(self, session_id, product, quantity=1):
+        return self.shopper.post(
+            f"{self.api_base}/add",
+            {"product": product["id"], "quantity": quantity},
+            format="json",
+            HTTP_X_CART_SESSION=session_id,
+        )
+
+    def _fragment(self, session_id):
+        return self.shopper.get(f"{self.api_base}/fragment", HTTP_X_CART_SESSION=session_id).json()
+
+    def _session_from(self, html):
+        match = re.search(r'data-cart-session="([0-9a-f]{32})"', html)
+        self.assertIsNotNone(match, "expected data-cart-session in HTML")
+        return match.group(1)
+
+    def test_guest_cart_merges_with_existing_account_cart_on_login_and_persists(self):
+        from apps.commerce import services as commerce_services
+        from apps.commerce.models import Cart
+
+        # 1. Existing customer signs up and leaves Linen Apron (qty 1) in their account cart
+        reg = self.shopper.post(f"{self.base}/account/register", {
+            "first_name": "Ada", "last_name": "Shopper", "email": "ada.merge@example.com",
+            "password": "Password123!", "confirm_password": "Password123!", "agree_terms": "true",
+        })
+        self.assertEqual(reg.status_code, 302)
+        acct_home = self.shopper.get(reg.url)
+        acct_session = self._session_from(acct_home.content.decode())
+        self.assertEqual(self._add(acct_session, self.prod_c, 1).status_code, 200)
+
+        # Sign out; shopper starts a fresh guest session and adds two different products
+        self.shopper.get(f"{self.base}/account/logout")
+        guest_html = self.shopper.get(f"{self.base}/").content.decode()
+        guest_session = self._session_from(guest_html)
+        self.assertNotEqual(guest_session, acct_session)
+        self.assertEqual(self._add(guest_session, self.prod_a, 1).status_code, 200)
+        self.assertEqual(self._add(guest_session, self.prod_b, 2).status_code, 200)
+
+        # Login form embeds the guest cart session id
+        login_page = self.shopper.get(f"{self.base}/account/login").content.decode()
+        self.assertIn(f'name="cart" value="{guest_session}"', login_page)
+
+        # 2. Sign in -> guest cart merges with existing account cart (all 3 distinct products)
+        login_res = self.shopper.post(f"{self.base}/account/login", {
+            "email": "ada.merge@example.com", "password": "Password123!",
+        })
+        self.assertEqual(login_res.status_code, 302)
+
+        guest_db = Cart.objects.get(session_id=guest_session)
+        self.assertEqual(guest_db.status, commerce_services.CART_MERGED)
+
+        # 3. Account page, cart page, fragment drawer, and refreshes all show all 3 products without duplication
+        after_login = self.shopper.get(login_res.url).content.decode()
+        merged_session = self._session_from(after_login)
+        frag = self._fragment(merged_session)
+        self.assertEqual(frag["count"], 4)
+        for title in ("Canvas Tote", "Stone Mug", "Linen Apron"):
+            self.assertIn(title, frag["html"])
+
+        for _ in range(2):
+            cart_page = self.shopper.get(f"{self.base}/cart").content.decode()
+            self.assertEqual(self._session_from(cart_page), merged_session)
+            for title in ("Canvas Tote", "Stone Mug", "Linen Apron"):
+                self.assertIn(title, cart_page)
+            self.assertEqual(self._fragment(merged_session)["count"], 4)
+
+        # Re-logging in never duplicates quantities
+        self.shopper.get(f"{self.base}/account/login?switch=1")
+        relogin = self.shopper.post(f"{self.base}/account/login", {
+            "email": "ada.merge@example.com", "password": "Password123!",
+        })
+        self.assertEqual(relogin.status_code, 302)
+        self.assertEqual(self._fragment(merged_session)["count"], 4)
+
+    def test_sandboxed_login_post_without_cookies_merges_via_form_and_caps_stock(self):
+        from apps.catalog.models import Product
+        from apps.customers.models import Customer
+        from apps.commerce import services as commerce_services
+        from apps.tenancy.models import Store
+
+        self.shopper.post(f"{self.base}/account/register", {
+            "first_name": "Sam", "last_name": "Lee", "email": "sam.lee@example.com",
+            "password": "Password123!", "confirm_password": "Password123!", "agree_terms": "true",
+        })
+        store = Store.objects.get(store_id=self.store["storeId"])
+        customer = Customer.objects.get(store=store, email="sam.lee@example.com")
+        acct_cart = commerce_services.get_or_create_cart(store, customer=customer)
+        commerce_services.add_item(acct_cart, Product.objects.get(pk=self.prod_a["id"]), 4)
+
+        # Guest adds overlapping item (qty 3, total 7 > stock 5) and another item
+        guest_client = APIClient()
+        guest_session = self._session_from(guest_client.get(f"{self.base}/").content.decode())
+        self.assertEqual(guest_client.post(
+            f"{self.api_base}/add", {"product": self.prod_a["id"], "quantity": 3},
+            format="json", HTTP_X_CART_SESSION=guest_session,
+        ).status_code, 200)
+        self.assertEqual(guest_client.post(
+            f"{self.api_base}/add", {"product": self.prod_b["id"], "quantity": 1},
+            format="json", HTTP_X_CART_SESSION=guest_session,
+        ).status_code, 200)
+
+        # Simulate CSP sandbox POST with no cookies kept; failed login leaves guest cart intact
+        guest_client.cookies.clear()
+        bad = guest_client.post(f"{self.base}/account/login", {
+            "email": "sam.lee@example.com", "password": "WrongPassword!", "cart": guest_session,
+        })
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(self._fragment(guest_session)["count"], 4)
+
+        # Successful cookie-less login merges guest cart via hidden form `cart` and caps prod_a at stock (5)
+        ok = guest_client.post(f"{self.base}/account/login", {
+            "email": "sam.lee@example.com", "password": "Password123!",
+            "cart": guest_session, "return_to": f"{self.base}/cart?cart={guest_session}",
+        })
+        self.assertEqual(ok.status_code, 302)
+        cart_html = guest_client.get(ok.url).content.decode()
+        self.assertIn("Canvas Tote", cart_html)
+        self.assertIn("Stone Mug", cart_html)
+        merged_session = self._session_from(cart_html)
+        frag = self._fragment(merged_session)
+        self.assertEqual(frag["count"], 6)  # prod_a capped at 5 + prod_b 1
+
+    def test_shared_customer_cart_param_does_not_leak_to_another_shopper(self):
+        self.shopper.post(f"{self.base}/account/register", {
+            "first_name": "Mia", "last_name": "Chen", "email": "mia.chen@example.com",
+            "password": "Password123!", "confirm_password": "Password123!", "agree_terms": "true",
+        })
+        mia_session = self._session_from(self.shopper.get(f"{self.base}/").content.decode())
+        self.assertEqual(self._add(mia_session, self.prod_a, 1).status_code, 200)
+
+        stranger = APIClient()
+        stranger_cart = stranger.get(f"{self.base}/cart?cart={mia_session}").content.decode()
+        self.assertNotIn("Canvas Tote", stranger_cart)
+        self.assertNotEqual(self._session_from(stranger_cart), mia_session)
+
+
+class StorefrontHeaderAccountIconNewTabTest(StoreClientMixin, APITestCase):
+    """BUG-106: Account/Sign-in icon stays visible across original and copied tabs under guest and auth states."""
+
+    def setUp(self):
+        self.token, self.store = self.sign_up("headericon@example.com", "Header Icon Store")
+        self.slug = self.store["storeSlug"]
+        self.base = f"/s/{self.slug}"
+
+    def _has_account_anchor(self, html, href):
+        return f'class="site-header__account" href="{href}"' in html
+
+    def test_account_icon_present_for_guest_copied_url_with_cart_and_new_tab(self):
+        tab1 = APIClient()
+        r1 = tab1.get(f"{self.base}/")
+        html1 = r1.content.decode()
+        self.assertTrue(self._has_account_anchor(html1, f"{self.base}/account/login"))
+
+        cart_id = re.search(r'data-cart-session="([0-9a-f]{32})"', html1).group(1)
+        # Paste complete storefront URL with ?cart=... into a brand new tab (even Incognito / zero cookies)
+        tab2 = APIClient()
+        r2 = tab2.get(f"{self.base}/?cart={cart_id}")
+        self.assertTrue(self._has_account_anchor(r2.content.decode(), f"{self.base}/account/login"))
+
+    @override_settings(DEBUG=False)
+    def test_authenticated_icon_persists_to_new_http_tab_even_when_show_sign_in_links_is_off(self):
+        from apps.tenancy.models import Store
+        from .rendering import render_synced_section_fast
+
+        self.ok("patch", f"/api/v1/stores/{self.store['storeId']}/", {"showSignInLinks": False})
+        store = Store.objects.get(store_id=self.store["storeId"])
+        self.assertFalse(store.show_sign_in_links)
+
+        # Unauthenticated Incognito tab legitimately respects show_sign_in_links=False; fast preview matches it
+        guest_html = APIClient().get(f"{self.base}/").content.decode()
+        self.assertFalse(self._has_account_anchor(guest_html, f"{self.base}/account/login"))
+        fast_header = render_synced_section_fast(store, "header", {"sections": {"header": {}}})
+        if fast_header is not None:
+            self.assertNotIn('class="site-header__account"', fast_header)
+
+        # Shopper registers & logs in on Tab 1 over HTTP even with DEBUG=False
+        browser = APIClient()
+        browser.post(f"{self.base}/account/register", {
+            "first_name": "Nora", "last_name": "Ray", "email": "nora.ray@example.com",
+            "password": "Password123!", "confirm_password": "Password123!", "agree_terms": "true",
+        })
+        browser.cookies.clear()
+        login_res = browser.post(f"{self.base}/account/login", {
+            "email": "nora.ray@example.com", "password": "Password123!",
+            "return_to": f"{self.base}/",
+        })
+        browser.cookies.clear()  # simulate browser refusing Set-Cookie on sandboxed cross-site POST
+
+        # Tab 1 loads /s/<slug>/?ct=... -> restores tss_cust_<slug> with secure=False on HTTP and shows Account icon
+        tab1 = browser.get(login_res.url)
+        self.assertEqual(tab1.status_code, 200)
+        self.assertTrue(self._has_account_anchor(tab1.content.decode(), f"{self.base}/account/"))
+        cookie = tab1.cookies.get(f"tss_cust_{self.slug}")
+        self.assertIsNotNone(cookie)
+        self.assertFalse(cookie["secure"])
+
+        # Tab 2 opens the copied clean URL (after CUSTOMER_LINK_SCRIPT stripped ?ct=) -> Account icon remains visible
+        tab2 = browser.get(f"{self.base}/")
+        self.assertEqual(tab2.status_code, 200)
+        self.assertTrue(self._has_account_anchor(tab2.content.decode(), f"{self.base}/account/"))
+

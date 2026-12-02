@@ -139,10 +139,30 @@ def merge_carts(source, target):
 def claim_session_cart(store, session_id, customer):
     """A shopper signed in: their customer cart absorbs the guest cart from this session."""
     target = get_or_create_cart(store, customer=customer)
-    guest = Cart.objects.filter(
-        store=store, status=CART_OPEN, is_deleted=False, session_id=session_id, customer__isnull=True
-    ).first()
-    return merge_carts(guest, target) if guest else target
+    guest = (
+        Cart.objects.filter(
+            store=store, status=CART_OPEN, is_deleted=False, session_id=session_id, customer__isnull=True
+        ).first()
+        if session_id
+        else None
+    )
+    if guest:
+        target = merge_carts(guest, target)
+    if not target.session_id:
+        # Ensure the account cart has a storefront session id (reuse guest session_id if free).
+        import uuid
+
+        candidate = (
+            session_id
+            if session_id
+            and not Cart.objects.filter(store=store, session_id=session_id, status=CART_OPEN, is_deleted=False)
+            .exclude(pk=target.pk)
+            .exists()
+            else None
+        )
+        target.session_id = candidate or uuid.uuid4().hex
+        target.save(update_fields=["session_id", "updated_at"])
+    return target
 
 
 def _open_cart(cart):

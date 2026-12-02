@@ -165,6 +165,21 @@ def _save_db_wishlist(store, customer, ids):
             WishlistItem.objects.create(wishlist=wishlist, product=product)
 
 
+def migrate_guest_wishlist(store, request, guest_cart_id, customer):
+    """Move any wishlist items stored under a guest cart id into the signed-in customer's wishlist."""
+    guest_cart_id = clean_id(guest_cart_id)
+    if not guest_cart_id or customer is None:
+        return
+    guest_ids = _session_wishlist(store, request, guest_cart_id)
+    if not guest_ids:
+        return
+    saved = _db_wishlist(store, customer)
+    extra = [value for value in guest_ids if value not in saved]
+    if extra:
+        _save_db_wishlist(store, customer, saved + extra)
+    _put_session_wishlist(store, request, guest_cart_id, [])
+
+
 def get_wishlist(store, request, cart_id):
     """
     The product ids this shopper saved in this store. A signed-in customer's list is in the wishlist tables
@@ -220,15 +235,39 @@ def preview_id(store, user):
     return hmac.new(django_settings.SECRET_KEY.encode(), seed, hashlib.sha256).hexdigest()[:32]
 
 
-def session_for_page(store, request):
-    """(cart id, True when the browser needs the cookie) for a page request: the cookie's id, the link's, or a new one."""
+def customer_cart(store, customer):
+    """This signed-in shopper's open cart in this store, or None."""
+    if customer is None:
+        return None
+    return Cart.objects.filter(store=store, customer=customer, status=services.CART_OPEN, is_deleted=False).first()
+
+
+def _usable_session_cart(store, session_id, customer=None):
+    """Return session_id when it does not point to another customer's open cart."""
+    if not session_id:
+        return ""
+    cart = open_cart(store, session_id)
+    if cart is not None and cart.customer_id and (customer is None or cart.customer_id != customer.pk):
+        return ""
+    return session_id
+
+
+def session_for_page(store, request, customer=None):
+    """(cart id, True when the browser needs the cookie) for a page request: customer's open cart, the cookie's id, the link's, or a new one."""
     if request is None:
         return "", False
-    existing = clean_id(request.COOKIES.get(cookie_name(store), ""))
-    if existing:
-        return existing, False
-    # No cookie (the browser did not keep it): the cart link carries the id the page's script was given
-    from_link = clean_id(request.GET.get("cart", ""))
+    cookie_id = clean_id(request.COOKIES.get(cookie_name(store), ""))
+    if customer is not None:
+        cart = customer_cart(store, customer)
+        if cart is not None:
+            if not cart.session_id:
+                cart.session_id = new_id()
+                cart.save(update_fields=["session_id", "updated_at"])
+            return cart.session_id, cookie_id != cart.session_id
+    if _usable_session_cart(store, cookie_id, customer):
+        return cookie_id, False
+    # No cookie (or belongs to another customer): the cart link carries the id the page's script was given
+    from_link = _usable_session_cart(store, clean_id(request.GET.get("cart", "")), customer)
     return (from_link, True) if from_link else (new_id(), True)
 
 
