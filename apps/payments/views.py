@@ -79,11 +79,12 @@ class PaymentViewSet(
         restock also puts shipped units back in stock; order_item + quantity refunds that many units of one
         line instead of a typed amount (see services.refund).
         """
+        instance = self.get_object()
         data = RefundSerializer(data=request.data)
         data.is_valid(raise_exception=True)
         v = data.validated_data
         payment = services.refund(
-            self.get_object(), v.get("amount"), v.get("reason"),
+            instance, v.get("amount"), v.get("reason"),
             destination=v.get("destination"), user=request.user,
             restock=v.get("restock", False),
             order_item=v.get("order_item"), quantity=v.get("quantity"),
