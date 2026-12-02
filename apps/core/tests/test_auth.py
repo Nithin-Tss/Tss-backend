@@ -201,11 +201,29 @@ class AuthFlowTest(APITestCase):
 
     # ------------------------------------------------------ sign-out, rotation
 
+    def _after_grace(self):
+        from unittest import mock
+        from apps.core import tokens
+        return mock.patch.object(tokens.time, "time", return_value=__import__("time").time() + tokens.REFRESH_REPLAY_GRACE_SECONDS + 5)
+
+    def test_replay_within_grace_returns_same_pair_and_keeps_sign_in(self):
+        """Two tabs (or a lost response) using the same refresh token: both stay signed in."""
+        refresh = self.signup().json()["refresh"]
+        post = lambda raw: self.client.post("/api/v1/auth/refresh/", {"refresh": raw}, format="json")
+        first = post(refresh)
+        second = post(refresh)
+
+        self.assertEqual(second.status_code, 200, second.content)
+        self.assertEqual(second.json(), first.json())
+        self.assertEqual(self.me(first.json()["access"]).status_code, 200)
+        self.assertEqual(post(first.json()["refresh"]).status_code, 200)
+
     def test_replaying_an_old_refresh_token_ends_the_whole_sign_in(self):
         refresh = self.signup().json()["refresh"]
         newer = self.client.post("/api/v1/auth/refresh/", {"refresh": refresh}, format="json").json()
 
-        self.assertEqual(self.client.post("/api/v1/auth/refresh/", {"refresh": refresh}, format="json").status_code, 401)
+        with self._after_grace():
+            self.assertEqual(self.client.post("/api/v1/auth/refresh/", {"refresh": refresh}, format="json").status_code, 401)
         # the legitimate holder's newest token and access token died with it
         self.assertEqual(self.client.post("/api/v1/auth/refresh/", {"refresh": newer["refresh"]}, format="json").status_code, 401)
         self.assertEqual(self.me(newer["access"]).status_code, 401)
@@ -228,7 +246,8 @@ class AuthFlowTest(APITestCase):
         self.assertNotEqual(r2, r1)  # rotated
         self.assertEqual(self.me(r2_access).status_code, 200)
 
-        self.assertEqual(refresh(r1).status_code, 401)  # reuse of R1 is refused
+        with self._after_grace():
+            self.assertEqual(refresh(r1).status_code, 401)  # reuse of R1 is refused
 
         # the whole family is revoked: R2 and its access token stop working too
         self.assertEqual(refresh(r2).status_code, 401)
@@ -239,7 +258,8 @@ class AuthFlowTest(APITestCase):
 
         first = self.client.post("/api/v1/auth/refresh/", {"refresh": refresh}, format="json")
         self.assertEqual(first.status_code, 200, first.content)
-        again = self.client.post("/api/v1/auth/refresh/", {"refresh": refresh}, format="json")
+        with self._after_grace():
+            again = self.client.post("/api/v1/auth/refresh/", {"refresh": refresh}, format="json")
         self.assertEqual(again.status_code, 401)  # reused (e.g. stolen) token; also ends the sign-in
 
     def test_logout_revokes_refresh_token_and_ends_session(self):
