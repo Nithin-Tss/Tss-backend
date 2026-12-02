@@ -219,6 +219,11 @@ class LoginView(PublicAuthView):
                     return self.locked(request, email)
                 return Response({"mfaCode": ["Invalid code."]}, status=status.HTTP_400_BAD_REQUEST)
 
+        # The Helpdesk app is for support staff only: refuse before any token or session cookie exists
+        if request.data.get("audience") == "helpdesk" and not (user.is_owner or user.is_support_agent):
+            audit_record("auth.login_refused", request=request, user=user, resource="auth", status_code=403)
+            return Response({"detail": "This account is not a support agent."}, status=status.HTTP_403_FORBIDDEN)
+
         lockout.clear(user.email)
         start_session(request, user, remember_me=remember_me)
         tokens = issue_tokens(user, remember_me=remember_me)

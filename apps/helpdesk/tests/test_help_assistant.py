@@ -473,6 +473,21 @@ class StaffAccessTests(Base):
         self.as_staff(admin)
         self.assertEqual(self.client.get(STAFF).status_code, 200)
 
+    def test_helpdesk_login_refuses_a_merchant_and_issues_nothing(self):
+        self.make_staff("agent@example.com", is_support_agent=True)
+        self.client.credentials()
+        body = {"email": "a@example.com", "password": "Sturdy-pass-123", "audience": "helpdesk"}
+        r = self.client.post("/api/v1/auth/login/", body, format="json")
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(r.json()["detail"], "This account is not a support agent.")
+        self.assertNotIn("access", r.json())
+        self.assertNotIn("refresh", r.json())
+        self.assertNotIn("sessionid", r.cookies)
+        body["email"] = "agent@example.com"
+        r = self.client.post("/api/v1/auth/login/", body, format="json")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("access", r.json())
+
     def test_a_support_agent_is_not_a_platform_admin(self):
         self.as_staff(self.make_staff("agent@example.com", is_support_agent=True))
         self.assertEqual(self.client.get("/api/v1/platform/overview/").status_code, 403)

@@ -118,6 +118,16 @@ class CreateGiftCardSerializer(serializers.Serializer):
     customer = serializers.UUIDField(required=False, allow_null=True)
     expires_at = serializers.DateTimeField(required=False, allow_null=True)
     note = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    # Assign by email: the customer is found (or created) and, if send_email, emailed the code
+    recipient_email = serializers.EmailField(required=False, allow_blank=True)
+    recipient_name = serializers.CharField(required=False, allow_blank=True, max_length=100)
+    message = serializers.CharField(required=False, allow_blank=True, max_length=500)
+    send_email = serializers.BooleanField(required=False, default=False)
+
+    def validate(self, data):
+        if data.get("send_email") and not data.get("recipient_email"):
+            raise serializers.ValidationError({"recipient_email": "Enter an email address to send the gift card to."})
+        return data
 
     def validate_currency_code(self, value):
         return currencies.validate_code(value)

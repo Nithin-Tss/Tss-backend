@@ -74,10 +74,18 @@ class PaymentViewSet(
 
     @action(detail=True, methods=["post"])
     def refund(self, request, pk=None):
+        """
+        {amount, reason?, destination?, restock?} or {order_item, quantity, reason?, destination?, restock?}:
+        restock also puts shipped units back in stock; order_item + quantity refunds that many units of one
+        line instead of a typed amount (see services.refund).
+        """
         data = RefundSerializer(data=request.data)
         data.is_valid(raise_exception=True)
+        v = data.validated_data
         payment = services.refund(
-            self.get_object(), data.validated_data["amount"], data.validated_data.get("reason"),
-            destination=data.validated_data.get("destination"), user=request.user,
+            self.get_object(), v.get("amount"), v.get("reason"),
+            destination=v.get("destination"), user=request.user,
+            restock=v.get("restock", False),
+            order_item=v.get("order_item"), quantity=v.get("quantity"),
         )
         return Response(PaymentSerializer(self.get_queryset().get(pk=payment.pk)).data)

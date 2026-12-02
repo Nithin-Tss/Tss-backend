@@ -91,6 +91,8 @@ class PurchaseOrderItem(models.Model):
         blank=True,
     )
 
+    received_quantity = models.PositiveIntegerField(default=0)
+
     class Meta:
         db_table = '"purchasing"."purchase_order_items"'
         verbose_name = "Purchase Order Item"
@@ -100,7 +102,15 @@ class PurchaseOrderItem(models.Model):
             models.CheckConstraint(
                 condition=models.Q(quantity__gt=0),
                 name="ck_purchase_order_item_quantity_positive",
-            )
+            ),
+            models.CheckConstraint(
+                condition=models.Q(received_quantity__gte=0),
+                name="ck_purchase_order_item_received_not_negative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(received_quantity__lte=models.F("quantity")),
+                name="ck_purchase_order_item_received_le_quantity",
+            ),
         ]
 
     def __str__(self):

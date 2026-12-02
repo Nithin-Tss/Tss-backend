@@ -11,13 +11,14 @@ from .models import PurchaseOrder, PurchaseOrderItem
 from .serializers import PurchaseOrderSerializer, ReceiveSerializer
 
 DRAFT, ORDERED, RECEIVED, CANCELLED = "draft", "ordered", "received", "cancelled"
+PARTIALLY_RECEIVED = "partially_received"
 
 
 class PurchaseOrderViewSet(StoreScopedViewSet):
     """
     /api/v1/purchase-orders/                       buying stock from suppliers
     POST /api/v1/purchase-orders/<id>/order/       mark as sent to the supplier
-    POST /api/v1/purchase-orders/<id>/receive/     {location}: adds the items to stock
+    POST /api/v1/purchase-orders/<id>/receive/     {location, items?}: adds items to stock, partial or full
     POST /api/v1/purchase-orders/<id>/cancel/
     Only drafts can be edited or deleted.
     """
@@ -78,17 +79,64 @@ class PurchaseOrderViewSet(StoreScopedViewSet):
 
     @action(detail=True, methods=["post"])
     def receive(self, request, pk=None):
+        """
+        Receive a chosen quantity of some or all items.
+        body: {"location": id, "items": [{"item": id, "quantity": n}, ...]}
+        Omitting "items" receives everything still outstanding.
+        """
         data = ReceiveSerializer(data=request.data, context={"request": request})
         data.is_valid(raise_exception=True)
         location = data.validated_data["location"]
 
         with transaction.atomic():
-            po = self._move((DRAFT, ORDERED), RECEIVED)
-            items = list(po.items.select_related("variant"))
-            inventory.lock_stock(request.store.pk, [item.variant_id for item in items])
-            for item in items:
-                inventory.receive(
-                    item.variant, location, item.quantity, user_id=request.user.pk, reference_id=po.pk
-                )
+            # Lock the row so two requests at the same moment can't both pass the status check.
+            po = PurchaseOrder.objects.select_for_update().get(pk=self.get_object().pk)
+            if po.status not in (ORDERED, PARTIALLY_RECEIVED):
+                raise ValidationError(f"A {po.status} purchase order can't be received.")
+
+            items_by_id = {
+                str(item.pk): item
+                for item in po.items.select_for_update().select_related("variant__product")
+            }
+
+            lines = request.data.get("items") or []
+            if lines:
+                to_receive = []
+                for line in lines:
+                    item = items_by_id.get(str(line.get("item", "")))
+                    if item is None:
+                        raise ValidationError(f"Item {line.get('item')} does not belong to this purchase order.")
+                    try:
+                        quantity = int(line.get("quantity"))
+                    except (TypeError, ValueError):
+                        raise ValidationError(f"{item.variant.sku}: quantity must be a whole number.")
+                    outstanding = item.quantity - item.received_quantity
+                    if quantity < 1 or quantity > outstanding:
+                        raise ValidationError(
+                            f"{item.variant.sku}: can't receive {quantity}, only {outstanding} outstanding."
+                        )
+                    to_receive.append((item, quantity))
+            else:
+                to_receive = [
+                    (item, item.quantity - item.received_quantity)
+                    for item in items_by_id.values()
+                    if item.quantity > item.received_quantity
+                ]
+
+            if not to_receive:
+                raise ValidationError("There is nothing outstanding to receive.")
+
+            inventory.lock_stock(request.store.pk, [item.variant_id for item, _ in to_receive])
+            for item, quantity in to_receive:
+                inventory.receive(item.variant, location, quantity, user_id=request.user.pk, reference_id=po.pk)
+                item.received_quantity += quantity
+                item.save(update_fields=["received_quantity"])
+
+            po.status = (
+                RECEIVED
+                if all(i.received_quantity == i.quantity for i in items_by_id.values())
+                else PARTIALLY_RECEIVED
+            )
+            po.save(update_fields=["status", "updated_at"])
 
         return Response(self.get_serializer(po).data)

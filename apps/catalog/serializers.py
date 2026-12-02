@@ -239,6 +239,12 @@ class ProductInputSerializer(StoreScopedSerializerMixin, serializers.Serializer)
 
         return value
 
+    def validate_description(self, value):
+        # Rich text from the admin editor: scripts, event handlers and unsafe URLs never reach the database
+        from apps.themes.schemas import sanitize_embed
+
+        return sanitize_embed(value).strip()
+
 
 class ProductSerializer(serializers.ModelSerializer):
     """What the admin product list and detail views receive."""

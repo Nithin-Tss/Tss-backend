@@ -304,3 +304,31 @@ class UploadHardeningTests(StoreClientMixin, APITestCase):
         r = self.client.generic("POST", "/api/v1/media/", b"x", content_type="multipart/form-data; boundary=b",
                                 CONTENT_LENGTH="")
         self.assertEqual(r.status_code, 411)
+
+
+class ExecutableAndOversizedUploadTests(StoreClientMixin, APITestCase):
+    """An executable renamed .png and a 26MB file are refused on every upload path."""
+
+    PATHS = ("/api/v1/catalog/products/images/", "/api/v1/themes/images/", "/api/v1/media/")
+
+    def post(self, path, content, name, content_type=None):
+        return self.client.post(path, {"image": SimpleUploadedFile(name, content, content_type)}, format="multipart")
+
+    def test_an_executable_renamed_png_is_refused_by_its_content(self):
+        self.sign_up("exe@example.com", "Exe Shop")
+        windows = b"MZ\x90\x00\x03\x00\x00\x00" + b"\x00" * 512
+        linux = b"\x7fELF\x02\x01\x01" + b"\x00" * 512
+        for path in self.PATHS:
+            for name, body in (("run.png", windows), ("run.png", linux)):
+                r = self.post(path, body, name, "image/png")  # name and declared type both claim a picture
+                self.assertEqual(r.status_code, 400, path)
+                self.assertEqual(r.json(), {"image": NOT_SUPPORTED}, path)
+        self.assertFalse(MediaAsset.objects.exists() or ThemeImage.objects.exists())
+
+    def test_a_26mb_file_is_refused(self):
+        self.sign_up("huge@example.com", "Huge Shop")
+        body = b"\x89PNG\r\n\x1a\n" + b"\x00" * (26 * 1024 * 1024)
+        for path in self.PATHS:
+            r = self.post(path, body, "huge.png", "image/png")
+            self.assertIn(r.status_code, (400, 413), path)
+        self.assertFalse(MediaAsset.objects.exists() or ThemeImage.objects.exists())

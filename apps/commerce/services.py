@@ -464,12 +464,15 @@ def _price_gift_card(checkout, new_code, remove=None):
         # is dropped when re-pricing; it was only refused outright above, when the shopper just typed it.
         if card is None or sells_gift_card or gift_cards.problem_with_card(card, checkout.currency):
             continue
-        use = min(_money(card.current_balance), remaining)
+        use = min(_money(gift_cards.balance_in(card, checkout.currency)), remaining)
         if use <= ZERO:
             if card_id == added_id:
                 raise ValidationError({"gift_card_code": "Your order is already fully covered."})
             continue
-        lines.append({"id": card_id, "amount": str(use)})
+        # "amount" is in the order's currency; "card_amount" is what the card itself gives up, in its own
+        card_amount = gift_cards.card_amount_for(card, checkout.currency, use)
+        lines.append({"id": card_id, "amount": str(use), "card_amount": str(card_amount),
+                      "card_currency": card.currency_code})
         remaining -= use
 
     checkout.gift_card_amount = sum((Decimal(l["amount"]) for l in lines), ZERO)
@@ -502,9 +505,11 @@ def gift_card_lines(checkout):
         if card is None:
             continue
         amount = Decimal(line["amount"])
+        card_amount = Decimal(line.get("card_amount", line["amount"]))
         result.append({
             "id": line["id"], "last4": card.code_last4, "amount": str(amount),
-            "remaining": str(max(_money(card.current_balance) - amount, ZERO)),
+            "card_amount": str(card_amount), "card_currency": card.currency_code,
+            "remaining": str(max(_money(card.current_balance) - card_amount, ZERO)),
         })
     return result
 
@@ -737,6 +742,7 @@ def _redeem_gift_cards(checkout, order):
     }
     for line in lines:
         card, amount = locked.get(line["id"]), Decimal(line["amount"])
+        card_amount = Decimal(line.get("card_amount", line["amount"]))
         if card is None:
             raise ValidationError({"gift_card_code": "A gift card on this order no longer exists."})
         problem = gift_cards.problem_with_card(card, checkout.currency)
@@ -747,7 +753,7 @@ def _redeem_gift_cards(checkout, order):
         payment = payments.record_payment(checkout.store, order, amount, provider="gift_card")
         try:
             gift_cards.change_balance(
-                card, -amount, kind="debit", order=order, payment=payment, reason="Redeemed at checkout"
+                card, -card_amount, kind="debit", order=order, payment=payment, reason="Redeemed at checkout"
             )
         except ValidationError as exc:
             raise ValidationError({

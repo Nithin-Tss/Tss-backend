@@ -3,7 +3,7 @@ import uuid
 
 
 from django.db import transaction
-from django.db.models import CharField, Q
+from django.db.models import CharField, Min, Q
 from django.db.models.functions import Cast
 from django.utils import timezone
 
@@ -141,7 +141,54 @@ class ProductViewSet(StoreScopedViewSet):
 
     serializer_class = ProductSerializer
 
+    MAX_PAGE_SIZE = 100
+    SORTS = {
+        "title_asc": ("title", "id"),
+        "title_desc": ("-title", "id"),
+        "price_asc": ("_min_price", "id"),
+        "price_desc": ("-_min_price", "id"),
+    }
 
+    def list(self, request, *args, **kwargs):
+        """
+        Without ?page the whole list (other screens pick products from it). With ?page=N&page_size=M
+        (the admin list) one page, filtered by ?status= and ?q= and ordered by ?sort=, as
+        {count, total, draft_count, page, page_size, results}. ?ids=1 with those filters returns just
+        the matching ids, for "select all N products".
+        """
+        params = request.query_params
+        if "page" not in params and "ids" not in params:
+            return super().list(request, *args, **kwargs)
+
+        store = request.store
+        matches = _products_by_filter(store, {"status": params.get("status") or "all", "q": params.get("q") or ""})
+        if "ids" in params:
+            return Response({"ids": [str(pk) for pk in matches.values_list("pk", flat=True)]})
+
+        try:
+            page_size = min(max(int(params.get("page_size", 25)), 1), self.MAX_PAGE_SIZE)
+            page = max(int(params.get("page", 1)), 1)
+        except ValueError:
+            raise ValidationError({"page": "Page and page_size must be numbers."})
+
+        count = matches.count()
+        page = min(page, max(1, -(-count // page_size)))
+        sort = self.SORTS.get(params.get("sort"))
+        qs = self.get_queryset().filter(pk__in=matches.values("pk"))
+        if sort:
+            qs = qs.annotate(_min_price=Min("variants__price")).order_by(*sort)
+        start = (page - 1) * page_size
+        results = ProductSerializer(list(qs[start:start + page_size]), many=True, context=self.get_serializer_context()).data
+
+        everything = Product.objects.filter(store=store)
+        return Response({
+            "count": count,
+            "total": everything.count(),
+            "draft_count": everything.filter(status="draft").count(),
+            "page": page,
+            "page_size": page_size,
+            "results": results,
+        })
 
     def _save(self, request, product=None, partial=False):
 

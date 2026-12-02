@@ -3040,6 +3040,9 @@ def storefront_checkout(request, store_slug):
             discount_code = data.get("discount_code")
             gift_card_code = data.get("gift_card_code")
             remove_gift_card = (data.get("remove_gift_card") or "").strip()
+            if combined_code is not None and not combined_code.strip() and discount_code is None \
+                    and gift_card_code is None and not remove_gift_card:
+                return JsonResponse({"error": "Enter a gift card or discount code."}, status=400)
             try:
                 with gift_card_services.code_attempts(store, _CodeApplyThrottle().get_ident(request)):
                     kwargs = {}

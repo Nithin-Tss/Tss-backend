@@ -140,6 +140,34 @@ class GiftCardRulesTests(StoreClientMixin, APITestCase):
         card = GiftCard.objects.get(pk=r.data["id"])
         self.assertEqual(GiftCardSerializer(card).data.get("code"), None)  # never in the serializer itself
 
+    def test_card_defaults_to_the_store_currency_so_checkout_accepts_it(self):
+        r = self.client.post("/api/v1/gift-cards/", {"initial_balance": "50.00"}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(r.data["currency_code"], self.store.currency)
+
+    def test_card_is_assigned_to_an_email_and_the_code_is_sent_when_asked(self):
+        from unittest import mock
+
+        with mock.patch("apps.gift_cards.emails.notifications.send") as send:
+            r = self.client.post("/api/v1/gift-cards/", {
+                "initial_balance": "50.00", "recipient_email": "Friend@Example.com",
+                "recipient_name": "Fran Friend", "send_email": True,
+            }, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(r.data["customer_email"], "Friend@Example.com")
+        self.assertEqual(r.data["emailed_to"], "Friend@Example.com")
+        self.assertEqual(send.call_args[0][4], ["Friend@Example.com"])
+        self.assertIn(r.data["code"], "\n".join(send.call_args[0][3]))
+        # Same email again reuses the customer
+        r2 = self.client.post("/api/v1/gift-cards/", {"initial_balance": "10.00", "recipient_email": "friend@example.com"}, format="json")
+        self.assertEqual(r2.data["customer"], r.data["customer"])
+        self.assertIsNone(r2.data["emailed_to"])
+
+    def test_send_email_without_an_address_is_refused(self):
+        r = self.client.post("/api/v1/gift-cards/", {"initial_balance": "50.00", "send_email": True}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("recipient_email", r.data)
+
     def test_card_in_an_invalid_currency_is_refused(self):
         r = self.client.post(
             "/api/v1/gift-cards/", {"initial_balance": "50.00", "currency_code": "ZZZ"}, format="json"
@@ -182,11 +210,11 @@ class GiftCardRulesTests(StoreClientMixin, APITestCase):
         with self.assertRaises(DRFValidationError):
             change_balance(card, Decimal("-10.00"), "debit")
 
-    def test_currency_settings_default_to_aud_25_50_100_200(self):
+    def test_currency_settings_default_to_the_store_currency_25_50_100_200(self):
         r = self.client.get("/api/v1/gift-cards/currencies/")
         self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(len(r.data), 1)
-        self.assertEqual(r.data[0]["currency_code"], "AUD")
+        self.assertEqual(r.data[0]["currency_code"], self.store.currency)
         self.assertEqual(set(r.data[0]["amounts"]), {"25", "50", "100", "200"})
 
     def test_report_groups_by_currency_and_never_mixes_them(self):
@@ -225,7 +253,17 @@ class GiftCardRedemptionTests(StoreClientMixin, APITestCase):
         )
         return card, code["raw"]
 
-    def test_currency_mismatch_is_refused_at_checkout(self):
+    def _rates(self, **per_usd):
+        from django.core.cache import cache
+        from django.utils import timezone
+        from apps.currency.models import ExchangeRate
+
+        for code, rate in per_usd.items():
+            ExchangeRate.objects.update_or_create(
+                code=code, defaults={"per_usd": Decimal(rate), "provider": "static", "fetched_at": timezone.now()})
+        cache.clear()
+
+    def test_card_in_a_currency_with_no_rate_is_refused_at_checkout(self):
         from apps.commerce import services as commerce
 
         other_currency = "JPY" if self.store.currency != "JPY" else "USD"
@@ -233,7 +271,32 @@ class GiftCardRedemptionTests(StoreClientMixin, APITestCase):
         checkout = self._checkout_with_item()
         with self.assertRaises(DRFValidationError) as exc:
             commerce.update_checkout(checkout, gift_card_code=raw_code)
-        self.assertIn("gift_card_code", exc.exception.detail)
+        self.assertIn("converted", str(exc.exception.detail["gift_card_code"]))
+
+    def test_card_in_another_currency_is_converted_at_the_store_rate(self):
+        from apps.commerce import services as commerce
+        from apps.payments.models import Payment
+
+        self.store.currency = "USD"
+        self.store.save(update_fields=["currency"])
+        self._rates(USD="1", EUR="0.5")  # 1 EUR = 2 USD
+        card, raw_code = self._card(balance="10.00", currency="EUR")
+        address = {"first_name": "A", "last_name": "B", "address_line_1": "1 Test St", "city": "Sydney",
+                   "state": "NSW", "postal_code": "2000", "country": "Australia"}
+        checkout = commerce.update_checkout(
+            self._checkout_with_item(), gift_card_code=raw_code, shipping_address=address)
+        self.assertEqual(checkout.gift_card_amount, Decimal("20.00"))  # EUR 10 is worth USD 20
+        line = commerce.gift_card_lines(checkout)[0]
+        self.assertEqual((line["amount"], line["card_amount"], line["card_currency"]), ("20.00", "10.00", "EUR"))
+        order = commerce._place_order(checkout, "cod")
+        card.refresh_from_db()
+        self.assertEqual(card.current_balance, Decimal("0.00"))
+        self.assertEqual(Payment.objects.get(order=order, provider="gift_card").amount, Decimal("20.00"))
+
+        from apps.orders import services as orders_services
+        orders_services.cancel_order(order)
+        card.refresh_from_db()
+        self.assertEqual(card.current_balance, Decimal("10.00"))  # back in EUR, as it was spent
 
     def test_gift_card_covers_part_of_the_total_the_rest_is_due(self):
         from apps.commerce import services as commerce
