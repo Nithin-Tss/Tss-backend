@@ -701,6 +701,101 @@ class BulkDeleteWithStockTests(StoreClientMixin, APITestCase):
         self.assertEqual(InventoryItem.objects.filter(variant_id=stocked["variants"][0]["id"]).count(), 0)
 
 
+class SingleDeleteWithStockTests(StoreClientMixin, APITestCase):
+    """Single-product DELETE mirrors bulk-delete safety: empty stock clears automatically, non-zero requires confirm_stock, orders/carts/wishlists block."""
+
+    def setUp(self):
+        from apps.tenancy.models import Store
+
+        self.token, store = self.sign_up(f"single-del-{self._testMethodName}@example.com", "Single delete")
+        self.store_id = store["storeId"]
+        self.slug = Store.objects.get(pk=self.store_id).store_slug
+        self.location = self.ok("post", "/api/v1/inventory/locations/", {"name": "Main"}, expect=201)["id"]
+        self.n = 0
+
+    def product(self, title="Mango", quantity=5, status="active"):
+        self.n += 1
+        body = {"title": title, "status": status, "price": "198", "sku": f"SD-{self.n}"}
+        if quantity is not None:
+            body.update(location=self.location, quantity=quantity)
+        return self.ok("post", URL, body, expect=201)
+
+    def variant(self, p):
+        return ProductVariant.objects.get(pk=p["variants"][0]["id"])
+
+    def stock_counts(self, p):
+        from apps.inventory.models import InventoryHistory
+
+        v = self.variant(p)
+        return (
+            InventoryItem.objects.filter(variant=v).count(),
+            InventoryHistory.objects.filter(variant=v).count(),
+        )
+
+    def assert_deleted_everywhere(self, p):
+        self.assertFalse(Product.objects.filter(pk=p["id"]).exists())
+        listed = [row["id"] for row in self.ok("get", URL)]
+        self.assertNotIn(p["id"], listed)
+        storefront_html = self.client.get(f"/s/{self.slug}/collections/all").content.decode()
+        self.assertNotIn(p["title"], storefront_html)
+
+    def test_untracked_and_zero_stock_products_delete_without_confirmation(self):
+        untracked = self.product("Plain Mango", quantity=None)
+        self.assertEqual(self.stock_counts(untracked), (0, 0))
+        self.assertEqual(self.client.delete(f"{URL}{untracked['id']}/").status_code, 204)
+        self.assert_deleted_everywhere(untracked)
+
+        zero_stock = self.product("Zero Mango", quantity=0)
+        self.assertEqual(self.stock_counts(zero_stock), (1, 0))
+        self.assertEqual(self.client.delete(f"{URL}{zero_stock['id']}/").status_code, 204)
+        self.assert_deleted_everywhere(zero_stock)
+        self.assertEqual(InventoryItem.objects.filter(variant_id=zero_stock["variants"][0]["id"]).count(), 0)
+
+    def test_nonzero_stock_requires_confirm_stock_and_deletes_when_confirmed(self):
+        from apps.inventory.models import InventoryHistory
+
+        mango = self.product("Mango", quantity=5)
+        self.assertEqual(self.stock_counts(mango), (1, 1))
+
+        first = self.client.delete(f"{URL}{mango['id']}/")
+        self.assertEqual(first.status_code, 400, first.content)
+        self.assertIn("confirm_stock", first.json())
+        self.assertTrue(Product.objects.filter(pk=mango["id"]).exists())
+        self.assertEqual(self.stock_counts(mango), (1, 1))
+
+        confirmed = self.client.delete(f"{URL}{mango['id']}/?confirm_stock=true")
+        self.assertEqual(confirmed.status_code, 204, confirmed.content)
+        self.assert_deleted_everywhere(mango)
+        self.assertFalse(InventoryItem.objects.filter(variant_id=mango["variants"][0]["id"]).exists())
+        self.assertFalse(InventoryHistory.objects.filter(variant_id=mango["variants"][0]["id"]).exists())
+
+    def test_order_cart_and_wishlist_block_single_delete_even_with_confirm_stock(self):
+        from apps.commerce.models import Cart, CartItem
+        from apps.wishlist.models import Wishlist, WishlistItem
+
+        customer = self.ok("post", "/api/v1/customers/", {"first_name": "Sam", "email": "sam@example.com"}, expect=201)
+
+        ordered = self.product("Ordered Mango", quantity=5)
+        self.ok("post", "/api/v1/orders/", {"items": [{"product": ordered["id"], "quantity": 1}]}, expect=201)
+
+        in_cart = self.product("Cart Mango", quantity=5)
+        cart = Cart.objects.create(store_id=self.store_id, session_id="c1", currency="INR", status="open", is_deleted=False)
+        CartItem.objects.create(cart=cart, product_id=in_cart["id"], variant=self.variant(in_cart), quantity=1, unit_price=198, is_deleted=False)
+
+        in_wishlist = self.product("Wish Mango", quantity=5)
+        wishlist = Wishlist.objects.create(store_id=self.store_id, customer_id=customer["id"], name="Favs")
+        WishlistItem.objects.create(wishlist=wishlist, product_id=in_wishlist["id"], variant=self.variant(in_wishlist))
+
+        for label, p in (("order", ordered), ("cart", in_cart), ("wishlist", in_wishlist)):
+            with self.subTest(label):
+                before = self.stock_counts(p)
+                r = self.client.delete(f"{URL}{p['id']}/?confirm_stock=true")
+                self.assertEqual(r.status_code, 400, r.content)
+                self.assertNotIn("confirm_stock", str(r.json()))
+                self.assertTrue(Product.objects.filter(pk=p["id"]).exists())
+                self.assertEqual(self.stock_counts(p), before)
+
+
 class ProductServiceTests(APITestCase):
     def setUp(self):
         from apps.tenancy.models import Store

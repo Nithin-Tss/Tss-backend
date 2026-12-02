@@ -184,14 +184,21 @@ class ProductViewSet(StoreScopedViewSet):
 
 
 
+    def _stock_confirmation_error(self, exc):
+        return ValidationError({
+            "confirm_stock": (
+                f"{exc.count} selected product{' has' if exc.count == 1 else 's have'} stock on hand. "
+                "Deleting them also permanently removes their stock levels and history."
+            )
+        })
+
     def perform_destroy(self, instance):
-
+        confirm_stock = str(self.request.query_params.get("confirm_stock", "")).lower() == "true"
         try:
-
-            delete_product(instance)
-
+            delete_product(instance, confirm_stock=confirm_stock)
+        except StockConfirmationRequired as exc:
+            raise self._stock_confirmation_error(exc)
         except ProductInUse as e:
-
             raise ValidationError(str(e))
 
 
@@ -318,10 +325,7 @@ class ProductViewSet(StoreScopedViewSet):
                 request.store, ids, confirm_stock=data.get("confirm_stock") is True, stats=stats
             )
         except StockConfirmationRequired as exc:
-            raise ValidationError({"confirm_stock": (
-                f"{exc.count} selected product{' has' if exc.count == 1 else 's have'} stock on hand. "
-                "Deleting them also permanently removes their stock levels and history."
-            )})
+            raise self._stock_confirmation_error(exc)
         return Response({"deleted": deleted, "blocked": blocked, **stats})
 
     @action(detail=False, methods=["post"], url_path="delete-all")
