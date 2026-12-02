@@ -682,7 +682,7 @@ class ConcurrentStockTests(TransactionTestCase):
         for variant in (tee_variant, hat_variant):
             item = InventoryItem.objects.get(variant=variant)
             self.assertEqual((item.available, item.committed), (30, 20))
-        self.assertEqual(Order.objects.count(), 20)
+        self.assertEqual(Order.objects.filter(store=self.store).count(), 20)
 
 
 class CustomerCancelWindowTests(CommerceIntegrationBase):
