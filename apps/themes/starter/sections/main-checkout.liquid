@@ -143,8 +143,17 @@
     color: #DC2626;
     font-size: 12px;
   }
-  .checkout-field input.is-invalid {
+  .checkout-field input.is-invalid,
+  .checkout-field select.is-invalid,
+  .checkout-field textarea.is-invalid {
     border-color: #DC2626;
+    box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.12);
+  }
+  .checkout-field input.is-invalid:focus,
+  .checkout-field select.is-invalid:focus,
+  .checkout-field textarea.is-invalid:focus {
+    border-color: #DC2626;
+    box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.18);
   }
   .checkout-field textarea {
     height: 80px;
@@ -596,7 +605,7 @@
                 {%- if customer.is_sample -%}{%- assign prefill = nil -%}{%- endif -%}
                 {%- assign saved = prefill.default_address -%}
                 {%- assign country_default = saved.country | default: shop.country -%}
-                <input type="email" id="checkout-email" name="email" required maxlength="254" autocomplete="email" placeholder="Email address" aria-describedby="checkout-email-error" value="{{ prefill.email | default: '' | escape }}">
+                <input type="email" id="checkout-email" name="email" required maxlength="254" autocomplete="email" placeholder="Email address" aria-describedby="checkout-email-error" aria-invalid="false" value="{{ prefill.email | default: '' | escape }}">
                 <p class="checkout-field-error" id="checkout-email-error" role="alert" hidden></p>
               </div>
             </div>
@@ -613,60 +622,70 @@
                 {%- if ck.full_name != 'last_only' -%}
                 <div class="checkout-field">
                   <label for="checkout-first-name">First name *</label>
-                  <input type="text" id="checkout-first-name" name="first_name" required placeholder="First name" value="{{ prefill.first_name | default: '' | escape }}">
+                  <input type="text" id="checkout-first-name" name="first_name" required placeholder="First name" aria-describedby="checkout-first-name-error" aria-invalid="false" value="{{ prefill.first_name | default: '' | escape }}">
+                  <p class="checkout-field-error" id="checkout-first-name-error" role="alert" hidden></p>
                 </div>
                 {%- endif -%}
                 <div class="checkout-field">
                   <label for="checkout-last-name">Last name *</label>
-                  <input type="text" id="checkout-last-name" name="last_name" required placeholder="Last name" value="{{ prefill.last_name | default: '' | escape }}">
+                  <input type="text" id="checkout-last-name" name="last_name" required placeholder="Last name" aria-describedby="checkout-last-name-error" aria-invalid="false" value="{{ prefill.last_name | default: '' | escape }}">
+                  <p class="checkout-field-error" id="checkout-last-name-error" role="alert" hidden></p>
                 </div>
               </div>
 
               {%- if ck.company != 'hidden' -%}
                 <div class="checkout-field">
                   <label for="checkout-company">Company{% if ck.company == 'required' %} *{% else %} (optional){% endif %}</label>
-                  <input type="text" id="checkout-company" name="company"{% if ck.company == 'required' %} required{% endif %}>
+                  <input type="text" id="checkout-company" name="company"{% if ck.company == 'required' %} required{% endif %} aria-describedby="checkout-company-error" aria-invalid="false">
+                  <p class="checkout-field-error" id="checkout-company-error" role="alert" hidden></p>
                 </div>
               {%- endif -%}
 
               <div class="checkout-field">
                 <label for="checkout-address1">Street address *</label>
-                <input type="text" id="checkout-address1" name="address1" required placeholder="House number and street name" value="{{ saved.address1 | default: '' | escape }}">
+                <input type="text" id="checkout-address1" name="address1" required placeholder="House number and street name" aria-describedby="checkout-address1-error" aria-invalid="false" value="{{ saved.address1 | default: '' | escape }}">
+                <p class="checkout-field-error" id="checkout-address1-error" role="alert" hidden></p>
               </div>
 
               {%- if ck.address2 != 'hidden' -%}
               <div class="checkout-field">
                 <label for="checkout-address2">Apartment, suite, unit{% if ck.address2 == 'required' %} *{% else %} (optional){% endif %}</label>
-                <input type="text" id="checkout-address2" name="address2"{% if ck.address2 == 'required' %} required{% endif %} value="{{ saved.address2 | default: '' | escape }}">
+                <input type="text" id="checkout-address2" name="address2"{% if ck.address2 == 'required' %} required{% endif %} aria-describedby="checkout-address2-error" aria-invalid="false" value="{{ saved.address2 | default: '' | escape }}">
+                <p class="checkout-field-error" id="checkout-address2-error" role="alert" hidden></p>
               </div>
               {%- endif -%}
 
               <div class="checkout-form-row">
                 <div class="checkout-field">
                   <label for="checkout-city">City *</label>
-                  <input type="text" id="checkout-city" name="city" required placeholder="City" value="{{ saved.city | default: '' | escape }}">
+                  <input type="text" id="checkout-city" name="city" required placeholder="City" aria-describedby="checkout-city-error" aria-invalid="false" value="{{ saved.city | default: '' | escape }}">
+                  <p class="checkout-field-error" id="checkout-city-error" role="alert" hidden></p>
                 </div>
                 <div class="checkout-field">
                   <label for="checkout-state">State / Province</label>
-                  <input type="text" id="checkout-state" name="state" placeholder="State / Province" value="{{ saved.state | default: '' | escape }}">
+                  <input type="text" id="checkout-state" name="state" placeholder="State / Province" aria-describedby="checkout-state-error" aria-invalid="false" value="{{ saved.state | default: '' | escape }}">
+                  <p class="checkout-field-error" id="checkout-state-error" role="alert" hidden></p>
                 </div>
               </div>
 
               <div class="checkout-form-row">
                 <div class="checkout-field">
                   <label for="checkout-postal-code">PIN / Postal code *</label>
-                  <input type="text" id="checkout-postal-code" name="postal_code" required placeholder="PIN / Postal code" value="{{ saved.postal_code | default: '' | escape }}">
+                  <input type="text" id="checkout-postal-code" name="postal_code" required placeholder="PIN / Postal code" aria-describedby="checkout-postal-code-error" aria-invalid="false" value="{{ saved.postal_code | default: '' | escape }}">
+                  <p class="checkout-field-error" id="checkout-postal-code-error" role="alert" hidden></p>
                 </div>
                 <div class="checkout-field">
                   <label for="checkout-country">Country</label>
-                  <input type="text" id="checkout-country" name="country" placeholder="Country" value="{{ country_default | default: '' | escape }}">
+                  <input type="text" id="checkout-country" name="country" placeholder="Country" aria-describedby="checkout-country-error" aria-invalid="false" value="{{ country_default | default: '' | escape }}">
+                  <p class="checkout-field-error" id="checkout-country-error" role="alert" hidden></p>
                 </div>
               </div>
 
               {%- if ck.phone != 'hidden' -%}
                 <div class="checkout-field">
                   <label for="checkout-phone">Phone number{% if ck.phone == 'required' %} *{% else %} (optional){% endif %}</label>
-                  <input type="tel" id="checkout-phone" name="phone"{% if ck.phone == 'required' %} required{% endif %} placeholder="{{ shop.phone_code | default: '+91' }} Phone number" value="{{ prefill.phone | default: saved.phone | default: '' | escape }}">
+                  <input type="tel" id="checkout-phone" name="phone"{% if ck.phone == 'required' %} required{% endif %} placeholder="{{ shop.phone_code | default: '+91' }} Phone number" aria-describedby="checkout-phone-error" aria-invalid="false" value="{{ prefill.phone | default: saved.phone | default: '' | escape }}">
+                  <p class="checkout-field-error" id="checkout-phone-error" role="alert" hidden></p>
                 </div>
               {%- endif -%}
             </div>
@@ -938,7 +957,7 @@
 
   function openDemoPayment() {
     if (demoPaymentForm) demoPaymentForm.reset();
-    if (demoBillingEmail && form.email) demoBillingEmail.value = form.email.value.trim();
+    if (demoBillingEmail) demoBillingEmail.value = fieldVal('email');
     if (demoPaymentResult) {
       demoPaymentResult.hidden = true;
       demoPaymentResult.textContent = '';
@@ -992,30 +1011,207 @@
     alertBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
-  var emailInput = document.getElementById('checkout-email');
-  var emailError = document.getElementById('checkout-email-error');
   var EMAIL_PATTERN = /^[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,}$/;
+  var PHONE_PATTERN = /^\+?[\d\s()-]+$/;
+  var CITY_PATTERN = /^\p{L}[\p{L}\p{M}]*(?:[\s'’-]+\p{L}[\p{L}\p{M}]*)*$/u;
+  var POSTAL_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 -]{1,19}$/;
 
-  function showEmailError(msg) {
-    if (!emailInput || !emailError) return;
-    emailError.textContent = msg;
-    emailError.hidden = !msg;
-    emailInput.classList.toggle('is-invalid', !!msg);
-    if (msg) emailInput.focus();
+  var POSTAL_COUNTRY_ALIASES = {
+    'in': 'india',
+    'india': 'india',
+    'bharat': 'india',
+    'au': 'australia',
+    'australia': 'australia',
+    'us': 'usa',
+    'usa': 'usa',
+    'united states': 'usa',
+    'united states of america': 'usa',
+    'uk': 'uk',
+    'gb': 'uk',
+    'united kingdom': 'uk',
+    'great britain': 'uk',
+    'england': 'uk',
+    'scotland': 'uk',
+    'wales': 'uk',
+    'ca': 'canada',
+    'canada': 'canada',
+    'de': 'germany',
+    'germany': 'germany',
+    'deutschland': 'germany',
+    'jp': 'japan',
+    'japan': 'japan'
+  };
+
+  var POSTAL_RULES = {
+    india: { pattern: /^\d{6}$/, error: 'Enter a valid 6-digit Indian PIN code (e.g. 500001)' },
+    australia: { pattern: /^\d{4}$/, error: 'Enter a valid 4-digit Australian postal code (e.g. 2000)' },
+    usa: { pattern: /^\d{5}(?:-\d{4})?$/, error: 'Enter a valid 5-digit US ZIP code or ZIP+4 (e.g. 10001 or 10001-1234)' },
+    uk: { pattern: /^(?:GIR\s?0AA|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2})$/i, error: 'Enter a valid UK postal code (e.g. SW1A 1AA)' },
+    canada: { pattern: /^[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z][\s-]?\d[ABCEGHJ-NPRSTV-Z]\d$/i, error: 'Enter a valid Canadian postal code (e.g. K1A 0B1)' },
+    germany: { pattern: /^\d{5}$/, error: 'Enter a valid 5-digit German postal code (e.g. 10115)' },
+    japan: { pattern: /^\d{3}-?\d{4}$/, error: 'Enter a valid 7-digit Japanese postal code (e.g. 100-0001)' }
+  };
+
+  function validatePostalCode(value) {
+    var countryKey = POSTAL_COUNTRY_ALIASES[fieldVal('country').toLowerCase()];
+    var rule = countryKey ? POSTAL_RULES[countryKey] : null;
+    if (rule) return rule.pattern.test(value) ? '' : rule.error;
+    return POSTAL_CODE_PATTERN.test(value) ? '' : 'Enter a valid postal code';
   }
 
-  // Same rules as the server: trimmed, lower-case, name@domain.tld, at most 254 characters
-  function checkEmail() {
-    var value = emailInput.value.trim().toLowerCase();
+  function validatePhone(value) {
+    if (!PHONE_PATTERN.test(value)) return 'Enter a valid phone number (digits, optional +, spaces, hyphens, parentheses only)';
+    var digits = value.replace(/\D/g, '');
+    if (digits.length < 7 || digits.length > 15) return 'Enter a valid phone number (7 to 15 digits)';
+    return '';
+  }
+
+  var FIELD_SPECS = [
+    {
+      name: 'email',
+      inputId: 'checkout-email',
+      errorId: 'checkout-email-error',
+      requiredMsg: 'Enter an email address',
+      validate: function(value, input) {
+        var normalized = value.toLowerCase();
+        if (normalized.length > 254 || !EMAIL_PATTERN.test(normalized)) return 'Enter a valid email address';
+        input.value = normalized;
+        return '';
+      }
+    },
+    { name: 'first_name', inputId: 'checkout-first-name', errorId: 'checkout-first-name-error', requiredMsg: 'Enter a first name' },
+    { name: 'last_name', inputId: 'checkout-last-name', errorId: 'checkout-last-name-error', requiredMsg: 'Enter a last name' },
+    { name: 'company', inputId: 'checkout-company', errorId: 'checkout-company-error', requiredMsg: 'Enter a company name' },
+    { name: 'address1', inputId: 'checkout-address1', errorId: 'checkout-address1-error', requiredMsg: 'Enter a street address' },
+    { name: 'address2', inputId: 'checkout-address2', errorId: 'checkout-address2-error', requiredMsg: 'Enter an apartment, suite, or unit' },
+    {
+      name: 'city',
+      inputId: 'checkout-city',
+      errorId: 'checkout-city-error',
+      requiredMsg: 'Enter a city',
+      validate: function(value) {
+        return CITY_PATTERN.test(value) ? '' : 'Enter a valid city name using letters only';
+      }
+    },
+    { name: 'state', inputId: 'checkout-state', errorId: 'checkout-state-error', requiredMsg: 'Enter a state or province' },
+    {
+      name: 'postal_code',
+      inputId: 'checkout-postal-code',
+      errorId: 'checkout-postal-code-error',
+      requiredMsg: 'Enter a postal code',
+      validate: validatePostalCode
+    },
+    { name: 'country', inputId: 'checkout-country', errorId: 'checkout-country-error', requiredMsg: 'Enter a country' },
+    {
+      name: 'phone',
+      inputId: 'checkout-phone',
+      errorId: 'checkout-phone-error',
+      requiredMsg: 'Enter a phone number',
+      validate: validatePhone
+    }
+  ];
+
+  function findSpec(fieldName) {
+    for (var i = 0; i < FIELD_SPECS.length; i++) {
+      if (FIELD_SPECS[i].name === fieldName) return FIELD_SPECS[i];
+    }
+    return null;
+  }
+
+  function fieldVal(fieldName) {
+    var spec = findSpec(fieldName);
+    var el = spec ? document.getElementById(spec.inputId) : null;
+    if (!el && form && form.elements) el = form.elements[fieldName];
+    return el && typeof el.value === 'string' ? el.value.trim() : '';
+  }
+
+  function setFieldError(specOrName, msg) {
+    var spec = typeof specOrName === 'string' ? findSpec(specOrName) : specOrName;
+    if (!spec) return null;
+    var input = document.getElementById(spec.inputId);
+    var errEl = document.getElementById(spec.errorId);
+    if (!input) return null;
+    if (errEl) {
+      errEl.textContent = msg || '';
+      errEl.hidden = !msg;
+    }
+    input.classList.toggle('is-invalid', Boolean(msg));
+    input.setAttribute('aria-invalid', msg ? 'true' : 'false');
+    return input;
+  }
+
+  function validateSpec(spec) {
+    var input = document.getElementById(spec.inputId);
+    if (!input) return { ok: true, input: null };
+    var value = input.value.trim();
     var msg = '';
-    if (!value) msg = 'Enter an email address';
-    else if (value.length > 254 || !EMAIL_PATTERN.test(value)) msg = 'Enter a valid email address';
-    showEmailError(msg);
-    if (!msg) emailInput.value = value;
-    return !msg;
+    if (!value) {
+      if (input.hasAttribute('required')) msg = spec.requiredMsg;
+    } else if (spec.validate) {
+      msg = spec.validate(value, input);
+    }
+    setFieldError(spec, msg);
+    return { ok: !msg, input: input };
   }
 
-  if (emailInput) emailInput.addEventListener('input', function() { showEmailError(''); });
+  function focusInvalidField(input) {
+    if (!input) return;
+    if (typeof input.scrollIntoView === 'function') {
+      input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    if (typeof input.focus === 'function') {
+      input.focus();
+    }
+  }
+
+  function checkEmail() {
+    var result = validateSpec(findSpec('email'));
+    if (!result.ok) focusInvalidField(result.input);
+    return result.ok;
+  }
+
+  function validateCheckoutForm() {
+    var firstInvalid = null;
+    for (var i = 0; i < FIELD_SPECS.length; i++) {
+      var result = validateSpec(FIELD_SPECS[i]);
+      if (!result.ok && !firstInvalid) firstInvalid = result.input;
+    }
+    if (firstInvalid) {
+      focusInvalidField(firstInvalid);
+      return false;
+    }
+    return true;
+  }
+
+  FIELD_SPECS.forEach(function(spec) {
+    var input = document.getElementById(spec.inputId);
+    if (!input) return;
+    input.addEventListener('input', function() {
+      if (input.classList.contains('is-invalid')) {
+        setFieldError(spec, '');
+      }
+      if (spec.name === 'country') {
+        var postalSpec = findSpec('postal_code');
+        var postalInput = postalSpec && document.getElementById(postalSpec.inputId);
+        if (postalInput && (postalInput.value.trim() || postalInput.classList.contains('is-invalid'))) {
+          validateSpec(postalSpec);
+        }
+      }
+      hideAlert();
+    });
+    input.addEventListener('paste', function() {
+      window.setTimeout(function() {
+        if (input.value.trim() || input.classList.contains('is-invalid')) {
+          validateSpec(spec);
+        }
+      }, 0);
+    });
+    input.addEventListener('blur', function() {
+      if (input.value.trim() || input.classList.contains('is-invalid')) {
+        validateSpec(spec);
+      }
+    });
+  });
 
   function hideAlert() {
     if (alertBox) alertBox.style.display = 'none';
@@ -1103,40 +1299,29 @@
     form.addEventListener('submit', function(e) {
       e.preventDefault();
       hideAlert();
-      if (!checkEmail()) return;
+      if (!validateCheckoutForm()) return;
 
       if (selectedPaymentMethod() === 'online_demo') {
         openDemoPayment();
         return;
       }
 
-      var email = form.email.value.trim();
-      var first_name = form.first_name.value.trim();
-      var last_name = form.last_name.value.trim();
-      var address1 = form.address1.value.trim();
-      var city = form.city.value.trim();
-      var postal_code = form.postal_code.value.trim();
-
-      if (!first_name || !last_name || !address1 || !city || !postal_code) {
-        showAlert('Please fill in all required delivery fields.');
-        return;
-      }
-
+      var notesEl = document.getElementById('checkout-notes') || (form.elements && form.elements.notes);
       var payload = {
         action: 'place_order',
-        email: email,
-        first_name: first_name,
-        last_name: last_name,
-        company: form.company ? form.company.value.trim() : '',
-        address1: address1,
-        address2: form.address2 ? form.address2.value.trim() : '',
-        city: city,
-        state: form.state ? form.state.value.trim() : '',
-        postal_code: postal_code,
-        country: form.country ? form.country.value.trim() : '',
-        phone: form.phone ? form.phone.value.trim() : '',
-        payment_method: form.payment_method ? form.payment_method.value : 'cod',
-        notes: form.notes ? form.notes.value.trim() : '',
+        email: fieldVal('email'),
+        first_name: fieldVal('first_name'),
+        last_name: fieldVal('last_name'),
+        company: fieldVal('company'),
+        address1: fieldVal('address1'),
+        address2: fieldVal('address2'),
+        city: fieldVal('city'),
+        state: fieldVal('state'),
+        postal_code: fieldVal('postal_code'),
+        country: fieldVal('country'),
+        phone: fieldVal('phone'),
+        payment_method: selectedPaymentMethod(),
+        notes: notesEl && typeof notesEl.value === 'string' ? notesEl.value.trim() : '',
         discount_code: currentDiscount
       };
 
@@ -1172,8 +1357,12 @@
         }
       })
       .catch(function(err) {
-        if (err.field === 'email') showEmailError(err.message);
-        else showAlert(err.message || 'There was a problem processing your order. Please try again.');
+        if (err.field && findSpec(err.field)) {
+          var fieldEl = setFieldError(err.field, err.message);
+          focusInvalidField(fieldEl);
+        } else {
+          showAlert(err.message || 'There was a problem processing your order. Please try again.');
+        }
         if (submitBtn) {
           submitBtn.disabled = false;
           submitBtn.textContent = selectedPaymentMethod() === 'online_demo' ? 'Pay Now' : submitBtn.dataset.label;

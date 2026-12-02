@@ -9963,3 +9963,73 @@ class StorefrontHeaderAccountIconNewTabTest(StoreClientMixin, APITestCase):
         self.assertEqual(tab2.status_code, 200)
         self.assertTrue(self._has_account_anchor(tab2.content.decode(), f"{self.base}/account/"))
 
+
+class StorefrontCheckoutValidationTest(StoreClientMixin, APITestCase):
+    """BUG-057: Checkout renders field-level errors/aria states for all required fields and upgrades starter checkout."""
+
+    def setUp(self):
+        self.token, self.store = self.sign_up("checkoutval@example.com", "Checkout Val Store")
+        self.slug = self.store["storeSlug"]
+        self.base = f"/s/{self.slug}"
+        self.location = self.ok("post", "/api/v1/inventory/locations/", {"name": "Main"}, expect=201)["id"]
+        self.product = self.ok("post", "/api/v1/catalog/products/", {
+            "title": "Ceramic Bowl", "sku": "BOWL-1", "status": "active", "price": "25.00",
+            "location": self.location, "quantity": 10,
+        }, expect=201)
+        self.shopper = APIClient()
+
+    def _checkout_html(self):
+        home = self.shopper.get(f"{self.base}/").content.decode()
+        session_id = re.search(r'data-cart-session="([0-9a-f]{32})"', home).group(1)
+        self.assertEqual(
+            self.shopper.post(
+                f"/api/v1/storefront/{self.slug}/cart/add",
+                {"product": self.product["id"], "quantity": 1},
+                format="json",
+                HTTP_X_CART_SESSION=session_id,
+            ).status_code,
+            200,
+        )
+        return self.shopper.get(f"{self.base}/checkout?cart={session_id}").content.decode()
+
+    def test_checkout_renders_inline_error_containers_and_validation_rules(self):
+        from apps.tenancy.models import Store
+
+        Store.objects.filter(store_slug=self.slug).update(
+            checkout_company="required", checkout_address2="required", checkout_phone="required"
+        )
+        html = self._checkout_html()
+        for field_slug in (
+            "email", "first-name", "last-name", "company", "address1", "address2",
+            "city", "state", "postal-code", "country", "phone",
+        ):
+            self.assertIn(f'id="checkout-{field_slug}-error"', html)
+            self.assertIn(f'aria-describedby="checkout-{field_slug}-error"', html)
+            self.assertIn('class="checkout-field-error"', html)
+        for token in (
+            "validateCheckoutForm",
+            "PHONE_PATTERN",
+            "CITY_PATTERN",
+            "POSTAL_RULES",
+            "validatePostalCode",
+            "validatePhone",
+            "focusInvalidField",
+            "'paste'",
+        ):
+            self.assertIn(token, html)
+
+    def test_previous_starter_checkout_upgrades_to_validation_revision(self):
+        import hashlib
+        from apps.tenancy.models import Store
+        from . import services
+
+        store = Store.objects.get(store_id=self.store["storeId"])
+        store_theme = services.get_store_theme(store)
+        theme = store_theme.theme
+        previous_digest = "fe27e73e803ab5a3288be45762043aa28f82a3bb38ba356fea3e3d547ebc862f"
+        self.assertIn(previous_digest, services.STARTER_UPGRADES["sections/main-checkout.liquid"])
+        self.assertGreaterEqual(services.STARTER_REVISION, 65)
+        current = services.starter_files()["sections/main-checkout.liquid"]
+        self.assertNotIn(hashlib.sha256(current.encode("utf-8")).hexdigest(), services.STARTER_UPGRADES["sections/main-checkout.liquid"])
+
+

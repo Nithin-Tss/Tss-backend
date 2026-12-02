@@ -114,7 +114,8 @@ _SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 # second image on hover, stock status, button text and the card elements (order and visibility) from Theme settings.
 # Revision 64: the theme's JSON calls (cart, newsletter, wishlist hearts, visit beacon) use the versioned API at
 # {{ shop.api_url }} (/api/v1/storefront/<store_slug>/...). Edited copies are rewritten by migration 0018 instead.
-STARTER_REVISION = 64
+# Revision 65: checkout validates and highlights all required contact, delivery, and phone fields inline.
+STARTER_REVISION = 65
 STARTER_UPGRADES = {
     # Revision 59: every card part carries its place and name in the customizer preview (data-tss-block markers), so hovering
     # and clicking a part works. Stores that got the first version of the snippet (revision 58) are upgraded if they never edited it.
@@ -145,10 +146,16 @@ STARTER_UPGRADES = {
     },
     # Revision 55: the checkout's discount field is also a gift card field ("Discount code or gift card")
     "sections/main-checkout.liquid": {
+        "fe27e73e803ab5a3288be45762043aa28f82a3bb38ba356fea3e3d547ebc862f",  # revision 64 (BUG-015)
+        "26b970b7d9c7f29601a5b5efbd07d0e30f89283b400b2cf634a6a555b1b8ce76",  # revision 64 (CRLF)
+        "523f877385c20ba67aea41d24162e2d3fdb977ec7235aa123b8333d471a0f75f",  # revision 63 (166a763)
+        "a592b3beeb09b02d02bedf88b9a24ee7324f0605012298f525cf8b0233ef66bf",  # revision 63 (CRLF)
         "c8540f4e04bfc2339c9bc8dc236c3d47977ef2afc3ef4303f2ca87b53734e88f",  # revision 56: before several gift cards could be applied (CRLF)
         "038b297820da93deb8527d796939459fe5dbcc14c29b9ac4a713537353bbf84b",  # revision 56: before several gift cards could be applied
         "5356cdde411cfc16dae67f8d314f29ba5407a9c3cdc028e083164889adaba80b",  # revision 55: before the gift card field
         "6d7f6dbc44adfb06e5d3f35bf9b4ae58912003cb3b7ad0db74fc47af8cb75bb4",  # revision 55: same, with CRLF line endings
+        "a2c7113d7a8f09f5f4dafbc1f1febb47619295c0e3e8a03b34afe72432de134a",  # revision 54 (2f681a3)
+        "1b876dc66923d77b5bf10bd3c698203fde545c631c20e11af42c5fef16c7a3aa",  # revision 54 (CRLF)
     },
     # Revision 42: the account page is built from blocks
     "templates/account.liquid": {
