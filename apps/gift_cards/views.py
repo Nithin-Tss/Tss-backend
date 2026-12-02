@@ -67,7 +67,10 @@ class GiftCardViewSet(StoreScopedViewSet):
         currency_code = data.validated_data.get("currency_code") or self._default_currency(store)
 
         customer = None
-        if data.validated_data.get("customer"):
+        recipient_email = (data.validated_data.get("recipient_email") or "").strip()
+        if recipient_email:
+            customer = services.find_or_create_customer(store, recipient_email, data.validated_data.get("recipient_name"))
+        elif data.validated_data.get("customer"):
             from apps.customers.models import Customer
 
             customer = Customer.objects.filter(store=store, pk=data.validated_data["customer"]).first()
@@ -101,16 +104,19 @@ class GiftCardViewSet(StoreScopedViewSet):
         )
         payload = self.get_serializer(card).data
         payload["code"] = code["raw"]  # shown once; the serializer itself never includes it
+        payload["emailed_to"] = None
+        if data.validated_data.get("send_email") and recipient_email:
+            emails.gift_card_issued(
+                card, code["raw"], recipient_email,
+                recipient_name=data.validated_data.get("recipient_name") or None,
+                message=data.validated_data.get("message") or None,
+            )
+            payload["emailed_to"] = recipient_email
         return Response(payload, status=201)
 
     @staticmethod
     def _default_currency(store):
-        from .currencies import DEFAULT_CURRENCY
-
-        return (
-            GiftCardCurrencySetting.objects.filter(store=store, is_enabled=True).values_list("currency_code", flat=True).first()
-            or DEFAULT_CURRENCY
-        )
+        return services.default_currency(store)
 
     @action(detail=True, methods=["post"])
     def resend(self, request, pk=None):

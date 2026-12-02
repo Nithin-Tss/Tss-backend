@@ -169,15 +169,42 @@ def enabled_currencies(store):
 
 
 def seed_default_currency(store):
-    """A store with no gift card currency configured yet sells AUD 25/50/100/200 by default."""
+    """A store with no gift card currency configured yet sells 25/50/100/200 in its own currency."""
     from .currencies import DEFAULT_AMOUNTS, DEFAULT_CURRENCY
 
     setting, _ = GiftCardCurrencySetting.objects.get_or_create(
         store=store,
-        currency_code=DEFAULT_CURRENCY,
+        currency_code=(store.currency or DEFAULT_CURRENCY).upper(),
         defaults={"is_enabled": True, "amounts": [str(a) for a in DEFAULT_AMOUNTS]},
     )
     return setting
+
+
+def default_currency(store):
+    """Checkout always runs in the store's own currency, so a card must be issued in it to be usable there."""
+    from .currencies import DEFAULT_CURRENCY
+
+    return (store.currency or DEFAULT_CURRENCY).upper()
+
+
+def find_or_create_customer(store, email, name=None):
+    """The store's customer with this email (case-insensitive), created if new, so a card can be assigned to them."""
+    from django.db import IntegrityError
+    from apps.customers.models import Customer
+
+    email = email.strip()
+    customer = Customer.objects.filter(store=store, email__iexact=email).first()
+    if customer is None:
+        first, _, last = (name or "").strip().partition(" ")
+        try:
+            with transaction.atomic():
+                customer = Customer.objects.create(
+                    store=store, email=email, first_name=first or None, last_name=last or None,
+                    email_subscription_status="not_subscribed",
+                )
+        except IntegrityError:
+            customer = Customer.objects.get(store=store, email__iexact=email)
+    return customer
 
 
 def amount_is_offered(store, currency_code, amount):

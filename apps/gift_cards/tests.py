@@ -140,6 +140,34 @@ class GiftCardRulesTests(StoreClientMixin, APITestCase):
         card = GiftCard.objects.get(pk=r.data["id"])
         self.assertEqual(GiftCardSerializer(card).data.get("code"), None)  # never in the serializer itself
 
+    def test_card_defaults_to_the_store_currency_so_checkout_accepts_it(self):
+        r = self.client.post("/api/v1/gift-cards/", {"initial_balance": "50.00"}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(r.data["currency_code"], self.store.currency)
+
+    def test_card_is_assigned_to_an_email_and_the_code_is_sent_when_asked(self):
+        from unittest import mock
+
+        with mock.patch("apps.gift_cards.emails.notifications.send") as send:
+            r = self.client.post("/api/v1/gift-cards/", {
+                "initial_balance": "50.00", "recipient_email": "Friend@Example.com",
+                "recipient_name": "Fran Friend", "send_email": True,
+            }, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(r.data["customer_email"], "Friend@Example.com")
+        self.assertEqual(r.data["emailed_to"], "Friend@Example.com")
+        self.assertEqual(send.call_args[0][4], ["Friend@Example.com"])
+        self.assertIn(r.data["code"], "\n".join(send.call_args[0][3]))
+        # Same email again reuses the customer
+        r2 = self.client.post("/api/v1/gift-cards/", {"initial_balance": "10.00", "recipient_email": "friend@example.com"}, format="json")
+        self.assertEqual(r2.data["customer"], r.data["customer"])
+        self.assertIsNone(r2.data["emailed_to"])
+
+    def test_send_email_without_an_address_is_refused(self):
+        r = self.client.post("/api/v1/gift-cards/", {"initial_balance": "50.00", "send_email": True}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("recipient_email", r.data)
+
     def test_card_in_an_invalid_currency_is_refused(self):
         r = self.client.post(
             "/api/v1/gift-cards/", {"initial_balance": "50.00", "currency_code": "ZZZ"}, format="json"
@@ -182,11 +210,11 @@ class GiftCardRulesTests(StoreClientMixin, APITestCase):
         with self.assertRaises(DRFValidationError):
             change_balance(card, Decimal("-10.00"), "debit")
 
-    def test_currency_settings_default_to_aud_25_50_100_200(self):
+    def test_currency_settings_default_to_the_store_currency_25_50_100_200(self):
         r = self.client.get("/api/v1/gift-cards/currencies/")
         self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(len(r.data), 1)
-        self.assertEqual(r.data[0]["currency_code"], "AUD")
+        self.assertEqual(r.data[0]["currency_code"], self.store.currency)
         self.assertEqual(set(r.data[0]["amounts"]), {"25", "50", "100", "200"})
 
     def test_report_groups_by_currency_and_never_mixes_them(self):
