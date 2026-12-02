@@ -26,10 +26,11 @@ class PurchaseOrderReceiveTests(StoreClientMixin, APITestCase):
         po = self.ok("post", "/api/v1/purchase-orders/", {
             "supplier_name": "Acme", "items": [{"variant": self.variant, "quantity": 10}],
         }, expect=201)
+        self.ok("post", f"/api/v1/purchase-orders/{po['id']}/order/", {})
         url = f"/api/v1/purchase-orders/{po['id']}/receive/"
         body = {"location": self.warehouse}
         stale = PurchaseOrder.objects.get(pk=po["id"])  # each request gets its own copy of this old row; no request sees the other's change in memory
-        #: status "draft"
+        #: status "ordered"
 
         with mock.patch.object(PurchaseOrderViewSet, "get_object", lambda view: copy.copy(stale)):
             self.ok("post", url, body)
@@ -49,6 +50,7 @@ class PurchaseOrderReceiveTests(StoreClientMixin, APITestCase):
             "supplier_name": "Acme",
             "items": [{"variant": hat, "quantity": 2}, {"variant": self.variant, "quantity": 3}],
         }, expect=201)
+        self.ok("post", f"/api/v1/purchase-orders/{po['id']}/order/", {})
         with mock.patch.object(services, "lock_stock", wraps=services.lock_stock) as locked:
             self.ok("post", f"/api/v1/purchase-orders/{po['id']}/receive/", {"location": self.warehouse})
         self.assertEqual(locked.call_count, 1)

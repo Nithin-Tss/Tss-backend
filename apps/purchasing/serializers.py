@@ -11,11 +11,19 @@ from .models import PurchaseOrder, PurchaseOrderItem
 class PurchaseOrderItemSerializer(StoreScopedSerializerMixin, serializers.ModelSerializer):
     sku = serializers.CharField(source="variant.sku", read_only=True)
     product_title = serializers.CharField(source="variant.product.title", read_only=True)
+    received_quantity = serializers.IntegerField(read_only=True)
+    outstanding_quantity = serializers.SerializerMethodField()
 
     class Meta:
         model = PurchaseOrderItem
-        fields = ["id", "variant", "sku", "product_title", "quantity", "unit_cost"]
+        fields = [
+            "id", "variant", "sku", "product_title", "quantity", "unit_cost",
+            "received_quantity", "outstanding_quantity",
+        ]
         extra_kwargs = {"quantity": {"min_value": 1}, "unit_cost": {"min_value": 0}}
+
+    def get_outstanding_quantity(self, obj):
+        return obj.quantity - obj.received_quantity
 
 
 class PurchaseOrderSerializer(StoreScopedSerializerMixin, serializers.ModelSerializer):
