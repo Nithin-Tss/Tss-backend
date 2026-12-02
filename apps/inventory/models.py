@@ -266,6 +266,8 @@ class TransferItem(models.Model):
 
     quantity = models.IntegerField()
 
+    received_quantity = models.IntegerField(default=0)
+
     class Meta:
         db_table = '"inventory"."transfer_items"'
         verbose_name = "Transfer Item"
@@ -275,7 +277,15 @@ class TransferItem(models.Model):
             models.CheckConstraint(
                 condition=models.Q(quantity__gt=0),
                 name="ck_transfer_item_quantity_positive",
-            )
+            ),
+            models.CheckConstraint(
+                condition=models.Q(received_quantity__gte=0),
+                name="ck_transfer_item_received_not_negative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(received_quantity__lte=models.F("quantity")),
+                name="ck_transfer_item_received_le_quantity",
+            ),
         ]
 
     def __str__(self):

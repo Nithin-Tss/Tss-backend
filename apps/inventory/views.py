@@ -25,6 +25,7 @@ from .serializers import (
 )
 
 PENDING, COMPLETED, CANCELLED = "pending", "completed", "cancelled"
+PARTIALLY_RECEIVED = "partially_received"
 LOW_STOCK_THRESHOLD = 5
 
 
@@ -228,7 +229,8 @@ class InventoryItemViewSet(
 class TransferViewSet(StoreScopedViewSet):
     """
     /api/v1/inventory/transfers/                      list, create, retrieve
-    POST /api/v1/inventory/transfers/<id>/complete/   moves the stock
+    POST /api/v1/inventory/transfers/<id>/receive/    receive some or all of each item
+    POST /api/v1/inventory/transfers/<id>/complete/   receives everything still outstanding
     POST /api/v1/inventory/transfers/<id>/cancel/
     """
 
@@ -250,33 +252,87 @@ class TransferViewSet(StoreScopedViewSet):
         )
 
     @transaction.atomic
-    def _pending(self):
+    def _open(self):
         # Lock the row so two requests at the same moment can't both pass the status check.
         transfer = Transfer.objects.select_for_update().get(pk=self.get_object().pk)
-        if transfer.status != PENDING:
+        if transfer.status not in (PENDING, PARTIALLY_RECEIVED):
             raise ValidationError(f"This transfer is already {transfer.status}.")
         return transfer
 
     @action(detail=True, methods=["post"])
     def complete(self, request, pk=None):
+        """Receive whatever is still outstanding on every item, in one go."""
         with transaction.atomic():
-            transfer = self._pending()
-            items = list(transfer.items.select_related("variant__product"))
+            transfer = self._open()
+            items = list(transfer.items.select_for_update().select_related("variant__product"))
             services.lock_stock(request.store.pk, [item.variant_id for item in items])
             for item in items:
-                services.move(
-                    item.variant, transfer.source_location, transfer.destination_location, item.quantity,
-                    user_id=request.user.pk, reference_id=transfer.pk,
-                )
+                outstanding = item.quantity - item.received_quantity
+                if outstanding > 0:
+                    services.move(
+                        item.variant, transfer.source_location, transfer.destination_location, outstanding,
+                        user_id=request.user.pk, reference_id=transfer.pk,
+                    )
+                if item.received_quantity != item.quantity:
+                    item.received_quantity = item.quantity
+                    item.save(update_fields=["received_quantity"])
             transfer.status = COMPLETED
             transfer.save(update_fields=["status", "updated_at"])
         return Response(self.get_serializer(transfer).data)
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
-        transfer = self._pending()
+        """Cancel what's left. Stock already received by a prior receive/complete call is not reversed."""
+        transfer = self._open()
         transfer.status = CANCELLED
         transfer.save(update_fields=["status", "updated_at"])
+        return Response(self.get_serializer(transfer).data)
+
+    @action(detail=True, methods=["post"])
+    def receive(self, request, pk=None):
+        """Receive a chosen quantity of some or all items. body: {"items": [{"item": id, "quantity": n}, ...]}"""
+        lines = request.data.get("items") or []
+        if not lines:
+            raise ValidationError("Add at least one item to receive.")
+
+        with transaction.atomic():
+            transfer = self._open()
+            items_by_id = {
+                str(item.pk): item
+                for item in transfer.items.select_for_update().select_related("variant__product")
+            }
+
+            to_receive = []
+            for line in lines:
+                item = items_by_id.get(str(line.get("item", "")))
+                if item is None:
+                    raise ValidationError(f"Item {line.get('item')} does not belong to this transfer.")
+                try:
+                    quantity = int(line.get("quantity"))
+                except (TypeError, ValueError):
+                    raise ValidationError(f"{item.variant.sku}: quantity must be a whole number.")
+                outstanding = item.quantity - item.received_quantity
+                if quantity < 1 or quantity > outstanding:
+                    raise ValidationError(
+                        f"{item.variant.sku}: can't receive {quantity}, only {outstanding} outstanding."
+                    )
+                to_receive.append((item, quantity))
+
+            services.lock_stock(request.store.pk, [item.variant_id for item, _ in to_receive])
+            for item, quantity in to_receive:
+                services.move(
+                    item.variant, transfer.source_location, transfer.destination_location, quantity,
+                    user_id=request.user.pk, reference_id=transfer.pk,
+                )
+                item.received_quantity += quantity
+                item.save(update_fields=["received_quantity"])
+
+            transfer.status = (
+                COMPLETED
+                if all(i.received_quantity == i.quantity for i in items_by_id.values())
+                else PARTIALLY_RECEIVED
+            )
+            transfer.save(update_fields=["status", "updated_at"])
         return Response(self.get_serializer(transfer).data)
 
 

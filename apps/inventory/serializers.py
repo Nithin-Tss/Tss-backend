@@ -90,11 +90,16 @@ class InventoryHistorySerializer(serializers.ModelSerializer):
 
 class TransferItemSerializer(StoreScopedSerializerMixin, serializers.ModelSerializer):
     sku = serializers.CharField(source="variant.sku", read_only=True)
+    received_quantity = serializers.IntegerField(read_only=True)
+    outstanding_quantity = serializers.SerializerMethodField()
 
     class Meta:
         model = TransferItem
-        fields = ["id", "variant", "sku", "quantity"]
+        fields = ["id", "variant", "sku", "quantity", "received_quantity", "outstanding_quantity"]
         extra_kwargs = {"quantity": {"min_value": 1}}
+
+    def get_outstanding_quantity(self, obj):
+        return obj.quantity - obj.received_quantity
 
 
 class TransferSerializer(StoreScopedSerializerMixin, serializers.ModelSerializer):
