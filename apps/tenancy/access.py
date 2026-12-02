@@ -292,6 +292,7 @@ def add_member(store, caller, email, role_ids, make_owner=False):
 
     membership, roles = _grant(store, user, role_ids, make_owner)
     record(store, caller, "member.added", user.email, owner=make_owner, roles=[r.name for r in roles])
+    _send_added_notification(membership, roles, make_owner)
     return membership
 
 
@@ -438,3 +439,18 @@ def _send_invitation(invitation):
         )
     except Exception:
         logger.exception("Could not send an invitation to %s", invitation.email)
+
+
+def _send_added_notification(membership, roles, make_owner):
+    store = membership.store
+    link = f"{settings.FRONTEND_URL.rstrip('/')}/auth/signin"
+    role_label = "Owner" if make_owner else (", ".join(r.name for r in roles) or "member")
+    try:
+        send_email_async(
+            f"You've been added to {store.store_name}",
+            f"You've been added to {store.store_name} as {role_label}.\n\n"
+            f"Log in to access it:\n\n{link}\n",
+            [membership.user.email],
+        )
+    except Exception:
+        logger.exception("Could not send an access notification to %s", membership.user.email)

@@ -1491,12 +1491,14 @@ def _new_file(theme, path, content):
 
 
 def _check_liquid(content):
-    markup, _schema_text, _offset = sync.split(content)
+    # A file may carry a Shopify-style {% schema %} block (blocks/*.liquid); the Liquid
+    # parser doesn't know that tag, so check the markup with it stripped out.
+    markup, _, _ = sync.split(content)
     try:
         Environment().from_string(markup)
     except LiquidError as error:
         token = getattr(error, "token", None)
-        line = sync.line_of(content, token.start_index) if token is not None and token.start_index is not None else None
+        line = sync.line_of(markup, token.start_index) if token is not None and token.start_index is not None else None
         message = f"Liquid error: {getattr(error, 'message', None) or error}"
         raise exceptions.ValidationError({"content": f"Line {line}: {message}" if line else message, "line": line})
 
