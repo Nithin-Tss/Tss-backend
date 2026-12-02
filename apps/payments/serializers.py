@@ -64,3 +64,5 @@ class RefundSerializer(serializers.Serializer):
     # Omitted: a gift card payment goes back to its card, anything else to its original method
     destination = serializers.ChoiceField(choices=("gift_card", "original"), required=False)
     reason = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    # Also put the order's already-shipped units back in stock (see orders.services.restock_shipped_units)
+    restock = serializers.BooleanField(required=False, default=False)

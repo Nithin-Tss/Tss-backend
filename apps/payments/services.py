@@ -145,7 +145,7 @@ def _check_destination(payment, destination):
 
 
 @transaction.atomic
-def refund(payment, amount, reason=None, settle_order=True, destination=None, user=None):
+def refund(payment, amount, reason=None, settle_order=True, destination=None, user=None, restock=False):
     """
     settle_order: after a refund that returns everything paid, the order is settled (see
     orders.services.settle_after_refund: cancelled and its stock back, if nothing shipped).
@@ -153,6 +153,8 @@ def refund(payment, amount, reason=None, settle_order=True, destination=None, us
     destination: "gift_card" (a gift card payment's only real one: the balance goes back on the
     card) or "original" (Stripe/manual/cash); None picks the right one for the payment. "Later"
     means no refund is recorded now, so it is the caller's job not to call this at all.
+    restock: also put the order's already-shipped units back in stock, via
+    orders.services.restock_shipped_units, in the same transaction as the refund.
     """
     destination = destination or default_destination(payment)
     if destination == LATER:
@@ -198,10 +200,16 @@ def refund(payment, amount, reason=None, settle_order=True, destination=None, us
     payment.status = REFUNDED if amount == left else PARTIALLY_REFUNDED
     payment.save(update_fields=["status", "updated_at"])
     transaction.on_commit(lambda: payment_refunded.send(sender=Payment, payment=payment, refunded=refunded_total(payment)))
-    if settle_order and order is not None:
+    if order is not None:
         from apps.orders import services as orders
 
-        orders.settle_after_refund(order)
+        # settle_after_refund first: it mutates this same `order` row in place (releasing unshipped
+        # stock) without re-reading it from the database, so restock runs after, not before, or it
+        # would release that same order's unshipped units a second time from a now-stale copy.
+        if settle_order:
+            orders.settle_after_refund(order)
+        if restock:
+            orders.restock_shipped_units(order, user=user)
     return payment
 
 

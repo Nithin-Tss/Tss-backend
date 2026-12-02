@@ -395,6 +395,26 @@ def return_items(order, lines, user=None):
     return order
 
 
+def restock_shipped_units(order, user=None):
+    """
+    Put every shipped unit of this order that hasn't already come back through a return into stock,
+    via return_items. Used when staff tick "Restock items" on a refund. Safe to call more than once
+    or alongside settle_after_refund: each only ever sees the units still outstanding for it (shipped
+    units here, unshipped ones there), so neither can restock the same unit twice.
+    """
+    from apps.fulfillment.services import fulfilled_quantities
+
+    shipped = fulfilled_quantities(order)
+    lines = []
+    for item in order.items.filter(is_deleted=False):
+        back = (item.metadata or {}).get("returned_quantity", 0)
+        remaining = shipped.get(item.pk, 0) - back
+        if remaining > 0:
+            lines.append({"order_item": item, "quantity": remaining, "location": None})
+    if lines:
+        return_items(order, lines, user=user)
+
+
 def settle_after_refund(order):
     """
     A refund was just recorded for this order (the caller holds the order lock). When everything paid
