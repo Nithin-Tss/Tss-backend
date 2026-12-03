@@ -3004,6 +3004,42 @@ def _record_checkout_consent(store, request, email, data):
         logger.exception("Could not record marketing consent for store %s", store.pk)
 
 
+def _checkout_pricing_payload(checkout):
+    shipping_info = commerce_services.checkout_shipping_summary(checkout)
+    return {
+        "success": True,
+        "discount_amount": str(checkout.discount_amount),
+        "shipping_amount": str(checkout.shipping_amount),
+        "tax_amount": str(checkout.tax_amount),
+        "subtotal": str(checkout.subtotal),
+        "total_amount": str(checkout.total_amount),
+        "gift_card_amount": str(checkout.gift_card_amount),
+        "amount_due": str(commerce_services.amount_due(checkout)),
+        "gift_cards": commerce_services.gift_card_lines(checkout),
+        "gift_card_last4": commerce_services.gift_card_last4(checkout),
+        "discount_code": (checkout.metadata or {}).get("discount_code", ""),
+        **shipping_info,
+    }
+
+
+def _checkout_shipping_address_from_data(data, cart):
+    if not any(key in data for key in ("country", "state", "province", "postal_code", "city", "address1", "address_line_1")):
+        return None
+    open_checkout = cart.checkouts.filter(status=commerce_services.CHECKOUT_OPEN, is_deleted=False).first()
+    existing = dict(open_checkout.shipping_address or {}) if open_checkout and isinstance(open_checkout.shipping_address, dict) else {}
+    if "country" in data:
+        existing["country"] = (data.get("country") or "").strip()
+    if "state" in data or "province" in data:
+        state_val = (data.get("state") if "state" in data else data.get("province") or "").strip()
+        existing["state"] = state_val
+        existing["province"] = state_val
+    if "postal_code" in data:
+        existing["postal_code"] = (data.get("postal_code") or "").strip()
+    if "city" in data:
+        existing["city"] = (data.get("city") or "").strip()
+    return existing
+
+
 @xframe_options_exempt
 @csrf_exempt
 @_with_cart_cors
@@ -3028,6 +3064,23 @@ def storefront_checkout(request, store_slug):
             cart_session = post_session
         action = data.get("action", "place_order")
         cart = cart_data.open_cart(store, cart_session)
+
+        if action == "calculate_shipping":
+            if cart is None or not cart.items.filter(is_deleted=False).exists():
+                return JsonResponse({"error": "Your cart is empty."}, status=400)
+            try:
+                shipping_addr = _checkout_shipping_address_from_data(data, cart)
+                rate_id = data.get("shipping_rate_id")
+                kwargs = {}
+                if shipping_addr is not None:
+                    kwargs["shipping_address"] = shipping_addr
+                if rate_id is not None:
+                    kwargs["shipping_rate_id"] = rate_id
+                checkout = commerce_services.start_checkout(cart, **kwargs)
+                return JsonResponse(_checkout_pricing_payload(checkout))
+            except Exception as e:
+                msg = _first_message(getattr(e, "detail", str(e)))
+                return JsonResponse({"error": msg}, status=400)
 
         if action == "apply_discount":
             if not _CodeApplyThrottle().allow_request(request, None):
@@ -3056,20 +3109,13 @@ def storefront_checkout(request, store_slug):
                         kwargs["gift_card_code"] = gift_card_code.strip()
                     if remove_gift_card:
                         kwargs["remove_gift_card"] = remove_gift_card
+                    shipping_addr = _checkout_shipping_address_from_data(data, cart)
+                    if shipping_addr is not None:
+                        kwargs["shipping_address"] = shipping_addr
+                    if data.get("shipping_rate_id") is not None:
+                        kwargs["shipping_rate_id"] = data.get("shipping_rate_id")
                     checkout = commerce_services.start_checkout(cart, **kwargs)
-                return JsonResponse({
-                    "success": True,
-                    "discount_amount": str(checkout.discount_amount),
-                    "shipping_amount": str(checkout.shipping_amount),
-                    "tax_amount": str(checkout.tax_amount),
-                    "subtotal": str(checkout.subtotal),
-                    "total_amount": str(checkout.total_amount),
-                    "gift_card_amount": str(checkout.gift_card_amount),
-                    "amount_due": str(commerce_services.amount_due(checkout)),
-                    "gift_cards": commerce_services.gift_card_lines(checkout),
-                    "gift_card_last4": commerce_services.gift_card_last4(checkout),
-                    "discount_code": (checkout.metadata or {}).get("discount_code", ""),
-                })
+                return JsonResponse(_checkout_pricing_payload(checkout))
             except Exception as e:
                 msg = _first_message(getattr(e, "detail", str(e)))
                 return JsonResponse({"error": msg}, status=400)
@@ -3162,7 +3208,15 @@ def storefront_checkout(request, store_slug):
                     discount_code=discount_code,
                     # Cards already applied stay applied; a code older theme copies resend is not added twice
                     gift_card_code=_new_gift_card_code(store, cart, gift_card_code),
+                    shipping_rate_id=data.get("shipping_rate_id"),
                 )
+            shipping_info = commerce_services.checkout_shipping_summary(checkout)
+            if not shipping_info["shipping_available"]:
+                msg = shipping_info["shipping_message"]
+                if is_json:
+                    return JsonResponse({"error": msg, "field": "country"}, status=400)
+                html = render_page(store, "checkout", request=request, cart_id=cart_session, auth_error=msg)
+                return _storefront_response(html, status=400, request=request, store=store)
             if notes:
                 metadata = dict(checkout.metadata or {})
                 metadata["notes"] = notes
@@ -3186,8 +3240,9 @@ def storefront_checkout(request, store_slug):
             return HttpResponseRedirect(f"{shop_url(store)}/checkout/order/{order.pk}/")
         except Exception as e:
             msg = _first_message(getattr(e, "detail", str(e)))
+            err_field = "email" if "email address" in msg else ("country" if "shipping rates" in msg.lower() else "")
             if is_json:
-                return JsonResponse({"error": msg, "field": "email" if "email address" in msg else ""}, status=400)
+                return JsonResponse({"error": msg, "field": err_field}, status=400)
             html = render_page(store, "checkout", request=request, cart_id=cart_session, auth_error=msg)
             return _storefront_response(html, status=400, request=request, store=store)
 

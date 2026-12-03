@@ -26,16 +26,76 @@ class TaxResult:
     shipping_tax: Decimal = ZERO
 
 
+_COUNTRY_ALIASES = {
+    "uk": "gb",
+    "gb": "gb",
+    "gbr": "gb",
+    "u.k.": "gb",
+    "united kingdom": "gb",
+    "great britain": "gb",
+    "britain": "gb",
+    "england": "gb",
+    "scotland": "gb",
+    "wales": "gb",
+    "northern ireland": "gb",
+    "us": "us",
+    "usa": "us",
+    "u.s.": "us",
+    "u.s.a.": "us",
+    "united states": "us",
+    "united states of america": "us",
+    "in": "in",
+    "ind": "in",
+    "india": "in",
+    "bharat": "in",
+    "au": "au",
+    "aus": "au",
+    "australia": "au",
+    "ca": "ca",
+    "can": "ca",
+    "canada": "ca",
+    "de": "de",
+    "deu": "de",
+    "germany": "de",
+    "deutschland": "de",
+    "fr": "fr",
+    "fra": "fr",
+    "france": "fr",
+    "es": "es",
+    "esp": "es",
+    "spain": "es",
+    "jp": "jp",
+    "jpn": "jp",
+    "japan": "jp",
+    "nz": "nz",
+    "nzl": "nz",
+    "new zealand": "nz",
+    "sg": "sg",
+    "sgp": "sg",
+    "singapore": "sg",
+    "ae": "ae",
+    "are": "ae",
+    "uae": "ae",
+    "united arab emirates": "ae",
+}
+
+
 def _norm(value):
-    return (value or "").strip().lower()
+    return " ".join((value or "").strip().lower().split())
+
+
+def normalize_country(value):
+    """Canonicalize common country names and ISO/postal abbreviations for matching."""
+    cleaned = _norm(value)
+    return _COUNTRY_ALIASES.get(cleaned, cleaned)
 
 
 def rate_for(store, country=None, region=None):
     """The tax percentage for a destination."""
-    country, region = _norm(country), _norm(region)
+    country, region = normalize_country(country), _norm(region)
     best = None
     for rule in store.tax_rates.all():
-        rule_country, rule_region = _norm(rule.country), _norm(rule.region)
+        rule_country, rule_region = normalize_country(rule.country), _norm(rule.region)
         if rule_country and rule_country != country:
             continue
         if rule_region and (not rule_country or rule_region != region):

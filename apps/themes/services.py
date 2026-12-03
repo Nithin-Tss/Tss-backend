@@ -117,7 +117,8 @@ _SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 # Revision 65: checkout validates and highlights all required contact, delivery, and phone fields inline.
 # Revision 66: order confirmation displays Amount due and Pending status for unpaid/COD orders instead of Total paid.
 # Revision 67: upgrade earlier unedited checkout starter revisions (including intermediate BUG-057 and pre-2f681a3 starter copies) and handle partial refunds without showing Amount due.
-STARTER_REVISION = 67
+# Revision 68: checkout dynamically calculates and displays shipping rates by country/zone and cart weight.
+STARTER_REVISION = 68
 STARTER_UPGRADES = {
     # Revision 59: every card part carries its place and name in the customizer preview (data-tss-block markers), so hovering
     # and clicking a part works. Stores that got the first version of the snippet (revision 58) are upgraded if they never edited it.
@@ -148,6 +149,8 @@ STARTER_UPGRADES = {
     },
     # Revision 55: the checkout's discount field is also a gift card field ("Discount code or gift card")
     "sections/main-checkout.liquid": {
+        "df0479483dcd33c5e95b7084779a96feb3ff76aca97b2aad060b05a9be914f51",  # revision 67 (BUG-061)
+        "52fc0cfccf7c2480a783cfd39b1fbd150f77c30ad2a3f38d3815cdfbb5dc95d3",  # revision 67 (CRLF)
         "8e81bd0249df3414a58b4218d6787da01c4872ef9e909441521d82c935f551a7",  # revision 66 (BUG-061 initial)
         "b641324007bfc772516a72acb46cd3934700af86b47dd123976bf2d09e90d456",  # revision 66 (CRLF)
         "27817a7316ee638fa5356ac74afc42924204032e72f4155da62b87ea3e05a7d2",  # revision 65 (BUG-057 initial)
