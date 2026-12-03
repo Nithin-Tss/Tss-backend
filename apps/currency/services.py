@@ -173,10 +173,24 @@ def base_currency(store):
     return (store.currency or store.base_currency or "INR").strip().upper()
 
 
+def resolved_rate(store, code):
+    """Units of `code` per 1 unit of the store's base currency: BUG-070's manual override if the store set
+    one for `code`, otherwise the automatic rate (or None when neither is available)."""
+    base = base_currency(store)
+    code = code.upper()
+    if code == base:
+        return Decimal(1)
+    override = (store.fx_rate_overrides or {}).get(code)
+    if override:
+        return Decimal(str(override))
+    return get_rate(base, code)
+
+
 def storefront_currencies(store):
     """
     The currencies a visitor may pick: the base currency first, then the tenant's enabled ones that have a
-    rate. Currencies with no rate are left out instead of being shown at a wrong price. Off by default.
+    rate (automatic, or a manual override). Currencies with neither are left out instead of being shown at
+    a wrong price. Off by default.
     """
     base = base_currency(store)
     if not store.multi_currency_enabled:
@@ -184,7 +198,7 @@ def storefront_currencies(store):
     enabled = []
     for code in store.enabled_currencies or []:
         code = str(code).upper()
-        if code != base and code not in enabled and money.is_valid(code) and rate_available(code):
+        if code != base and code not in enabled and money.is_valid(code) and resolved_rate(store, code) is not None:
             enabled.append(code)
     return [base, *enabled]
 
@@ -259,7 +273,7 @@ def snapshot_checkout(checkout):
     display = (getattr(checkout.cart, "display_currency", "") or "").upper()
     rate = None
     if store.multi_currency_enabled and display and display != base_currency(store) and display in storefront_currencies(store):
-        rate = get_rate(base_currency(store), display)
+        rate = resolved_rate(store, display)
     if rate is None:
         checkout.display_currency, checkout.fx_rate = "", None
         return

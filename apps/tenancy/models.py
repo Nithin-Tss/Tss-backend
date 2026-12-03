@@ -36,6 +36,9 @@ class Store(models.Model):
     multi_currency_enabled = models.BooleanField(default=False)
     # Percentage added to converted prices (covers the spread and rounding), 0 = none
     fx_markup_percent = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    # Manual per-currency rate that overrides the automatic one for this store only, e.g. {"EUR": "0.95"} =
+    # 1 unit of the store's base currency in EUR. A missing/blank entry falls back to the automatic rate.
+    fx_rate_overrides = models.JSONField(default=dict, blank=True)
     backup_region = models.CharField(max_length=60, blank=True, default="")
     unit_system = models.CharField(max_length=10, default="metric")
     weight_unit = models.CharField(max_length=5, default="kg")

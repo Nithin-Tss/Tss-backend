@@ -101,7 +101,7 @@ def build(store, code, accept_language=""):
     allowed = services.storefront_currencies(store)
     base = allowed[0]
     code = (code or base).upper()
-    rate = services.get_rate(base, code) if code in allowed else None
+    rate = services.resolved_rate(store, code) if code in allowed else None
     if rate is None:
         code, rate = base, Decimal(1)
     return Display(base, code, rate, Decimal(store.fx_markup_percent or 0), _locale_for(code, accept_language))
@@ -177,17 +177,175 @@ def selector_html(store, request, display, floating=True):
         f'<input type="hidden" name="{escape(k)}" value="{escape(v)}">'
         for k in request.GET for v in request.GET.getlist(k) if k != PARAM
     )
-    style = (
-        "position:fixed;top:8px;right:8px;z-index:2147483000;background:#fff;border:1px solid #d4d4d8;"
-        "border-radius:6px;padding:2px 4px;font:13px system-ui,sans-serif" if floating else "display:inline-block"
+    select_style = "border:0;background:transparent;font:inherit;font-size:inherit;color:inherit;cursor:pointer"
+    label = '<label style="position:absolute;left:-9999px">Currency</label>'
+    # The real form control: it alone is submitted. Without JS it's the only UI (paired with the Go button
+    # below); with JS, WIDGET_SCRIPT hides it and drives it from the custom listbox instead.
+    select = (
+        f'<select name="{PARAM}" aria-label="Currency" onchange="this.form.submit()" class="tss-fx-select" '
+        f'style="{select_style}">{options}</select>'
     )
-    return (
-        f'<form method="get" action="" data-currency-selector style="{style}">{keep}'
-        f'<label style="position:absolute;left:-9999px">Currency</label>'
-        f'<select name="{PARAM}" aria-label="Currency" onchange="this.form.submit()" '
-        f'style="border:0;background:transparent;font:inherit;color:#18181b">{options}</select>'
-        f"<noscript><button type=\"submit\">Go</button></noscript></form>"
+    go_button = '<noscript><button type="submit">Go</button></noscript>'
+
+    if not floating:
+        # The theme declared <!--currency-selector--> itself, so it already chose where this sits; just
+        # keep it small, neutral and positioned so the dropdown below opens correctly.
+        style = (
+            "position:relative;display:inline-flex;align-items:center;min-height:32px;gap:6px;padding:4px 10px;"
+            "font-size:13px;color:inherit;border:1px solid rgba(128,128,128,.35);border-radius:999px;"
+            "background:rgba(128,128,128,.08)"
+        )
+        return (
+            f'<form method="get" action="" data-currency-selector style="{style}">{keep}{label}{select}{go_button}'
+            f"</form>{WIDGET_STYLE}{WIDGET_SCRIPT}"
+        )
+
+    # No theme slot for it: default to a small pill in the bottom-left corner, clear of the header icons.
+    # If the page has an announcement/top bar, WIDGET_SCRIPT moves it to that bar's right side instead - the
+    # bar's markup differs per theme, so that's checked against the real DOM, not guessed from the HTML string.
+    form = (
+        f'<form method="get" action="" data-currency-selector class="tss-fx-pill">{keep}{label}{select}{go_button}</form>'
     )
+    pill_style = """
+<style>
+.tss-fx-pill{position:fixed;left:10px;bottom:10px;left:max(10px,env(safe-area-inset-left));
+bottom:max(10px,env(safe-area-inset-bottom));z-index:2147483000;display:inline-flex;align-items:center;
+min-height:32px;box-sizing:border-box;gap:6px;padding:4px 10px;font:12px system-ui,sans-serif;
+color:#18181b;background:rgba(255,255,255,.85);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+border:1px solid rgba(0,0,0,.12);border-radius:999px;box-shadow:0 1px 4px rgba(0,0,0,.15)}
+.tss-fx-pill select{font-size:12px}
+@media (prefers-color-scheme:dark){.tss-fx-pill{color:#f4f4f5;background:rgba(24,24,27,.82);border-color:rgba(255,255,255,.18)}}
+.tss-fx-pill.tss-fx-in-bar{position:relative;left:auto;bottom:auto;margin-left:auto;color:inherit;
+background:rgba(128,128,128,.12);-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none}
+</style>
+"""
+    bar_script = """
+<script>
+(function(){
+  var f=document.querySelector('[data-currency-selector]');
+  if(!f)return;
+  var bar=document.querySelector('[data-announcement-bar],.announcement-bar,.announcement');
+  if(!bar)return;
+  (bar.querySelector('.announcement-bar__inner')||bar).appendChild(f);
+  f.classList.add('tss-fx-in-bar');
+})();
+</script>
+"""
+    return form + pill_style + WIDGET_STYLE + bar_script + WIDGET_SCRIPT
+
+
+# The closed control (pill, in-bar, or theme-slot) inherits or sets its own text colour; its opened list,
+# however, gets its own fixed dark, blurred, translucent panel with light text so it stays legible no matter
+# what is behind or under it (a red announcement bar, a dark theme, a plain white page, ...).
+WIDGET_STYLE = """
+<style>
+.tss-fx-select option{color:#111;background:#fff}
+@media (prefers-color-scheme:dark){.tss-fx-select option{color:#f5f5f5;background:#222}}
+.tss-fx-btn{all:unset;box-sizing:border-box;cursor:pointer;font:inherit;font-size:inherit;color:inherit;
+display:inline-flex;align-items:center;gap:4px;min-height:32px}
+.tss-fx-btn::after{content:"";margin-left:2px;border:4px solid transparent;border-top-color:currentColor;
+opacity:.75;transform:translateY(2px)}
+.tss-fx-btn:focus-visible{outline:2px solid currentColor;outline-offset:2px;border-radius:4px}
+.tss-fx-list{position:absolute;top:100%;left:0;margin:6px 0 0;padding:4px;list-style:none;min-width:100%;
+max-height:220px;overflow:auto;z-index:2147483000;background:rgba(0,0,0,.45);-webkit-backdrop-filter:blur(8px);
+backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.25);border-radius:10px;
+box-shadow:0 4px 16px rgba(0,0,0,.3);color:#fff;font:12px system-ui,sans-serif;text-shadow:0 1px 1px rgba(0,0,0,.4)}
+.tss-fx-opt{padding:6px 10px;border-radius:6px;cursor:pointer;white-space:nowrap}
+.tss-fx-opt:hover,.tss-fx-opt.tss-fx-active{background:rgba(255,255,255,.22)}
+.tss-fx-opt[aria-selected="true"]{background:rgba(255,255,255,.14);font-weight:600}
+</style>
+"""
+
+# Progressive enhancement only: replaces the native <select> with a custom button + listbox styled like the
+# pill (the native popup can't be made transparent). Without JS none of this runs and the <select> (plus the
+# <noscript> Go button) is the entire, fully working UI.
+WIDGET_SCRIPT = """
+<script>
+(function(){
+  var form=document.querySelector('[data-currency-selector]');
+  if(!form)return;
+  var select=form.querySelector('.tss-fx-select');
+  if(!select||form.querySelector('.tss-fx-btn'))return;
+
+  select.style.cssText='position:absolute;width:1px;height:1px;padding:0;margin:0;border:0;overflow:hidden;opacity:0';
+  select.tabIndex=-1;
+  select.setAttribute('aria-hidden','true');
+
+  var uid='tss-fx-listbox';
+  var btn=document.createElement('button');
+  btn.type='button';
+  btn.className='tss-fx-btn';
+  btn.setAttribute('aria-haspopup','listbox');
+  btn.setAttribute('aria-expanded','false');
+  btn.setAttribute('aria-controls',uid);
+  var current=select.options[select.selectedIndex];
+  btn.textContent=current?current.textContent:'';
+
+  var list=document.createElement('ul');
+  list.className='tss-fx-list';
+  list.id=uid;
+  list.setAttribute('role','listbox');
+  list.hidden=true;
+
+  var items=[].slice.call(select.options).map(function(opt,i){
+    var li=document.createElement('li');
+    li.className='tss-fx-opt';
+    li.id=uid+'-'+i;
+    li.setAttribute('role','option');
+    li.setAttribute('data-value',opt.value);
+    li.textContent=opt.textContent;
+    if(opt.value===select.value)li.setAttribute('aria-selected','true');
+    li.addEventListener('click',function(){choose(opt.value);});
+    list.appendChild(li);
+    return li;
+  });
+
+  function activeItem(){return list.querySelector('.tss-fx-active');}
+  function setActive(li){
+    items.forEach(function(i){i.classList.remove('tss-fx-active');});
+    li.classList.add('tss-fx-active');
+    btn.setAttribute('aria-activedescendant',li.id);
+    li.scrollIntoView({block:'nearest'});
+  }
+  function choose(value){
+    select.value=value;
+    closeList();
+    form.submit();
+  }
+  function openList(){
+    list.hidden=false;
+    btn.setAttribute('aria-expanded','true');
+    setActive(list.querySelector('[aria-selected="true"]')||items[0]);
+    document.addEventListener('click',onDocClick,true);
+    document.addEventListener('keydown',onKeydown,true);
+  }
+  function closeList(){
+    list.hidden=true;
+    btn.setAttribute('aria-expanded','false');
+    document.removeEventListener('click',onDocClick,true);
+    document.removeEventListener('keydown',onKeydown,true);
+  }
+  function onDocClick(e){
+    if(!form.contains(e.target))closeList();
+  }
+  function onKeydown(e){
+    var cur=activeItem(), idx=items.indexOf(cur);
+    if(e.key==='Escape'){closeList();btn.focus();}
+    else if(e.key==='ArrowDown'){e.preventDefault();setActive(items[(idx+1+items.length)%items.length]);}
+    else if(e.key==='ArrowUp'){e.preventDefault();setActive(items[(idx-1+items.length)%items.length]);}
+    else if(e.key==='Enter'||e.key===' '){e.preventDefault();if(cur)choose(cur.getAttribute('data-value'));}
+    else if(e.key==='Tab'){closeList();}
+  }
+  btn.addEventListener('click',function(){list.hidden?openList():closeList();});
+  btn.addEventListener('keydown',function(e){
+    if(list.hidden&&(e.key==='ArrowDown'||e.key==='ArrowUp')){e.preventDefault();openList();}
+  });
+
+  select.insertAdjacentElement('afterend',list);
+  select.insertAdjacentElement('afterend',btn);
+})();
+</script>
+"""
 
 
 def _checkout_notice(html, store, display):
