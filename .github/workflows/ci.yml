@@ -98,5 +98,10 @@ jobs:
       - name: PostgreSQL-only tests (help article search, ticket migration)
         run: python manage.py test apps.helpdesk apps.ai_assistant --settings=config.test_settings_pg --noinput
 
+      # commerce/orders/payments/inventory exercise the schema-qualified tables (orders, analytics), FX and
+      # inventory migrations against real Postgres FK/constraint behavior, which SQLite's in-memory run can't catch.
+      - name: PostgreSQL migration coverage (commerce, orders, payments, inventory)
+        run: python manage.py test apps.commerce apps.orders apps.payments apps.inventory --settings=config.test_settings_pg --noinput
+
       - name: Collect static files
         run: python manage.py collectstatic --noinput
