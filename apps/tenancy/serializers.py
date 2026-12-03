@@ -1,4 +1,5 @@
 import re
+from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from rest_framework import serializers
@@ -22,6 +23,7 @@ FIELD_MODES = ["hidden", "optional", "required"]
 FULL_NAME_MODES = ["first_last", "last_only"]
 MAX_CANCELLATION_MINUTES = 60 * 24 * 30
 MAX_RETURN_DAYS = 365
+MAX_FX_RATE_OVERRIDE = Decimal("1000000")
 
 
 class StoreSerializer(serializers.ModelSerializer):
@@ -48,6 +50,10 @@ class StoreSerializer(serializers.ModelSerializer):
     fxMarkupPercent = serializers.DecimalField(
         source="fx_markup_percent", max_digits=5, decimal_places=2, min_value=0, max_value=50, required=False
     )
+    # BUG-070: manual rate per enabled currency, e.g. {"EUR": "0.95"}; overrides the automatic rate for this
+    # store only. A missing/blank entry means "use the automatic rate."
+    fxRateOverrides = serializers.JSONField(source="fx_rate_overrides", required=False)
+    fxAutoRates = serializers.SerializerMethodField()  # the automatic rate per currency, for reference only
     backupRegion = serializers.CharField(source="backup_region", required=False, allow_blank=True, max_length=60)
     unitSystem = serializers.ChoiceField(source="unit_system", choices=UNIT_SYSTEMS, required=False)
     weightUnit = serializers.ChoiceField(source="weight_unit", choices=WEIGHT_UNITS, required=False)
@@ -106,7 +112,8 @@ class StoreSerializer(serializers.ModelSerializer):
         fields = [
             "storeId", "storeName", "storeSlug", "domain", "status", "createdAt", "fieldLabels",
             "contactEmail", "phone", "address", "currency", "baseCurrency", "enabledCurrencies",
-            "multiCurrencyEnabled", "rateCurrencies", "fxMarkupPercent", "backupRegion", "unitSystem",
+            "multiCurrencyEnabled", "rateCurrencies", "fxMarkupPercent", "fxRateOverrides", "fxAutoRates",
+            "backupRegion", "unitSystem",
             "weightUnit", "timezone", "orderPrefix", "orderSuffix", "autoFulfill", "autoArchive",
             "cancellationsEnabled", "cancellationWindowMinutes", "returnsEnabled", "returnWindowDays",
             "returnWindowStartsFrom", "returnWindowExtendWeekends", "returnShipping", "restockingFeePercent",
@@ -128,6 +135,45 @@ class StoreSerializer(serializers.ModelSerializer):
 
     def get_rateCurrencies(self, store):
         return sorted(fx.load_rates())
+
+    def get_fxAutoRates(self, store):
+        base = fx.base_currency(store)
+        return {code: str(fx.get_rate(base, code)) for code in fx.load_rates() if code != base}
+
+    def validate_fxRateOverrides(self, value):
+        """Reject non-positive/unreasonable rates; a blank or missing entry resets that currency to automatic."""
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("Rate overrides must be an object.")
+
+        cleaned = {}
+        for key, raw in value.items():
+            code = str(key).strip().upper()
+            if not money.is_valid(code):
+                raise serializers.ValidationError(f"{code or '(blank)'} is not an ISO 4217 currency code.")
+            if raw in (None, ""):
+                continue
+            try:
+                rate = Decimal(str(raw))
+            except (InvalidOperation, ValueError):
+                raise serializers.ValidationError(f"Rate for {code} must be a number.")
+            if rate <= 0:
+                raise serializers.ValidationError(f"Rate for {code} must be greater than 0.")
+            if rate > MAX_FX_RATE_OVERRIDE:
+                raise serializers.ValidationError(f"Rate for {code} is too large.")
+            cleaned[code] = str(rate)
+        return cleaned
+
+    def validate(self, attrs):
+        overrides = attrs.get("fx_rate_overrides")
+        if overrides:
+            enabled = attrs.get("enabled_currencies", self.instance.enabled_currencies if self.instance else [])
+            allowed = {str(c).strip().upper() for c in enabled}
+            unknown = sorted(code for code in overrides if code not in allowed)
+            if unknown:
+                raise serializers.ValidationError(
+                    {"fxRateOverrides": f"Enable {', '.join(unknown)} before setting a manual rate for it."}
+                )
+        return attrs
 
     def validate_currency(self, value):
         value = value.strip().upper()
