@@ -165,11 +165,158 @@ class StorefrontCheckoutShippingTests(StoreClientMixin, APITestCase):
         self.assertEqual([r["id"] for r in res_heavy["shipping_rates"]], [str(self.uk_heavy.rate_id)])
 
     def test_starter_revision_67_checkout_upgrades_to_shipping_revision(self):
-        self.assertGreaterEqual(theme_services.STARTER_REVISION, 68)
+        self.assertGreaterEqual(theme_services.STARTER_REVISION, 69)
         rev67_digest = "df0479483dcd33c5e95b7084779a96feb3ff76aca97b2aad060b05a9be914f51"
+        rev68_digest = "363c637b30d54fa98141afd04a53b0650761f9aafa074aa6ac90ddd30c86ad6f"
         self.assertIn(rev67_digest, theme_services.STARTER_UPGRADES["sections/main-checkout.liquid"])
+        self.assertIn(rev68_digest, theme_services.STARTER_UPGRADES["sections/main-checkout.liquid"])
         current = theme_services.starter_files()["sections/main-checkout.liquid"]
         self.assertNotIn(
             hashlib.sha256(current.encode("utf-8")).hexdigest(),
             theme_services.STARTER_UPGRADES["sections/main-checkout.liquid"],
         )
+
+    def test_checkout_renders_searchable_country_dropdown_with_dynamic_countries(self):
+        session_id = self._new_cart(qty=1)
+        resp = self.shopper.get(f"{self.base}/checkout?cart={session_id}")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode()
+        for token in (
+            'id="checkout-country-trigger"',
+            'id="checkout-country-search"',
+            'id="checkout-country-listbox"',
+            'id="checkout-countries-json"',
+            'aria-describedby="checkout-country-error"',
+            'name="country" required',
+            "Select a country / region",
+        ):
+            self.assertIn(token, html)
+
+        match = re.search(r'<script type="application/json" id="checkout-countries-json">(.*?)</script>', html, re.S)
+        self.assertIsNotNone(match)
+        countries = json.loads(match.group(1))
+        self.assertGreaterEqual(len(countries), 200)
+        by_code = {c["code"]: c["name"] for c in countries}
+        self.assertEqual(by_code["GB"], "United Kingdom")
+        self.assertEqual(by_code["US"], "United States")
+        self.assertEqual(by_code["IN"], "India")
+
+    def test_empty_country_is_rejected_with_field_error(self):
+        session_id = self._new_cart(qty=1)
+        resp = self.shopper.post(
+            f"{self.base}/checkout/",
+            data=json.dumps({
+                "action": "place_order",
+                "email": "buyer@example.com",
+                "first_name": "Jane",
+                "last_name": "Doe",
+                "address1": "100 Main St",
+                "city": "London",
+                "state": "Greater London",
+                "postal_code": "SW1A 1AA",
+                "country": "",
+                "phone": "+44 20 7946 0958",
+                "payment_method": "cod",
+            }),
+            content_type="application/json",
+            HTTP_X_CART_SESSION=session_id,
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.json()["field"], "country")
+        self.assertEqual(resp.json()["error"], "Select a country / region.")
+
+    def test_uk_us_india_country_selection_updates_shipping_and_saves_order_addresses(self):
+        from apps.orders.models import Order
+
+        us_zone = ShippingZone.objects.create(store=self.store, name="US Zone")
+        ShippingZoneLocation.objects.create(store=self.store, zone=us_zone, country="United States")
+        ShippingRate.objects.create(
+            store=self.store, zone=us_zone, name="US Standard", min_weight=Decimal("0.000"), max_weight=Decimal("5.000"), price=Decimal("12.00")
+        )
+        in_zone = ShippingZone.objects.create(store=self.store, name="India Zone")
+        ShippingZoneLocation.objects.create(store=self.store, zone=in_zone, country="India")
+        ShippingRate.objects.create(
+            store=self.store, zone=in_zone, name="India Standard", min_weight=Decimal("0.000"), max_weight=Decimal("5.000"), price=Decimal("5.00")
+        )
+
+        scenarios = [
+            {
+                "input_country": "United Kingdom",
+                "expected_country": "United Kingdom",
+                "expected_shipping": "8.00",
+                "address1": "10 Downing Street",
+                "city": "London",
+                "state": "Greater London",
+                "postal_code": "SW1A 2AA",
+                "phone": "+44 20 7946 0958",
+                "email": "uk-buyer@example.com",
+            },
+            {
+                "input_country": "United States",
+                "expected_country": "United States",
+                "expected_shipping": "12.00",
+                "address1": "350 Fifth Ave",
+                "city": "New York",
+                "state": "NY",
+                "postal_code": "10118",
+                "phone": "+1 212 736 3100",
+                "email": "us-buyer@example.com",
+            },
+            {
+                "input_country": "India",
+                "expected_country": "India",
+                "expected_shipping": "5.00",
+                "address1": "14 MG Road",
+                "city": "Bengaluru",
+                "state": "Karnataka",
+                "postal_code": "560001",
+                "phone": "+91 80 4000 1234",
+                "email": "in-buyer@example.com",
+            },
+        ]
+
+        for case in scenarios:
+            with self.subTest(country=case["input_country"]):
+                session_id = self._new_cart(qty=1)
+                quote = self._quote(session_id, case["input_country"], state=case["state"])
+                self.assertEqual(quote.status_code, 200)
+                self.assertEqual(quote.json()["shipping_amount"], case["expected_shipping"])
+
+                order_res = self.shopper.post(
+                    f"{self.base}/checkout/",
+                    data=json.dumps({
+                        "action": "place_order",
+                        "email": case["email"],
+                        "first_name": "Alex",
+                        "last_name": "Tester",
+                        "address1": case["address1"],
+                        "city": case["city"],
+                        "state": case["state"],
+                        "postal_code": case["postal_code"],
+                        "country": case["input_country"],
+                        "phone": case["phone"],
+                        "payment_method": "cod",
+                    }),
+                    content_type="application/json",
+                    HTTP_X_CART_SESSION=session_id,
+                )
+                self.assertEqual(order_res.status_code, 200, order_res.content[:300])
+                order_id = order_res.json()["order_id"]
+                order = Order.objects.get(pk=order_id)
+                self.assertEqual(order.shipping_amount, Decimal(case["expected_shipping"]))
+                self.assertEqual(
+                    {
+                        "city": order.shipping_address["city"],
+                        "state": order.shipping_address["state"],
+                        "postal_code": order.shipping_address["postal_code"],
+                        "country": order.shipping_address["country"],
+                        "phone": order.shipping_address["phone"],
+                    },
+                    {
+                        "city": case["city"],
+                        "state": case["state"],
+                        "postal_code": case["postal_code"],
+                        "country": case["expected_country"],
+                        "phone": case["phone"],
+                    },
+                )

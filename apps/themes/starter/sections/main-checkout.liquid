@@ -164,6 +164,120 @@
     border-color: var(--accent-color, #111827);
     box-shadow: 0 0 0 3px rgba(17, 24, 39, 0.1);
   }
+  .checkout-country-combobox {
+    position: relative;
+    width: 100%;
+  }
+  .checkout-country-trigger {
+    width: 100%;
+    min-width: 0;
+    height: 44px;
+    padding: 0 12px;
+    font-size: 14px;
+    border: 1px solid var(--line-color, #D1D5DB);
+    border-radius: var(--button-radius, 6px);
+    background: #FFFFFF;
+    color: inherit;
+    outline: none;
+    transition: border-color .15s, box-shadow .15s;
+    font-family: inherit;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .checkout-country-trigger:focus,
+  .checkout-country-trigger[aria-expanded="true"] {
+    border-color: var(--accent-color, #111827);
+    box-shadow: 0 0 0 3px rgba(17, 24, 39, 0.1);
+  }
+  .checkout-country-trigger.is-invalid {
+    border-color: #DC2626;
+    box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.12);
+  }
+  .checkout-country-trigger.is-invalid:focus {
+    border-color: #DC2626;
+    box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.18);
+  }
+  .checkout-country-trigger__label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .checkout-country-trigger__placeholder {
+    color: #6B7280;
+  }
+  .checkout-country-menu {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 40;
+    background: #FFFFFF;
+    border: 1px solid var(--line-color, #D1D5DB);
+    border-radius: calc(var(--button-radius, 6px) + 2px);
+    box-shadow: 0 12px 28px rgba(17, 24, 39, 0.14);
+    overflow: hidden;
+  }
+  .checkout-country-search-wrap {
+    padding: 8px;
+    border-bottom: 1px solid #F3F4F6;
+    background: #F9FAFB;
+  }
+  .checkout-country-search-wrap input.checkout-country-search {
+    width: 100%;
+    height: 36px;
+    padding: 0 10px;
+    font-size: 13px;
+    border: 1px solid #D1D5DB;
+    border-radius: var(--button-radius, 6px);
+    background: #FFFFFF;
+  }
+  .checkout-country-list {
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  .checkout-country-option {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 12px;
+    font-size: 13px;
+    background: #FFFFFF;
+    color: #111827;
+    border: 0;
+    border-bottom: 1px solid #F3F4F6;
+    text-align: left;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .checkout-country-option:last-child {
+    border-bottom: 0;
+  }
+  .checkout-country-option:hover,
+  .checkout-country-option.is-active {
+    background: #F3F4F6;
+  }
+  .checkout-country-option.is-selected {
+    background: #EEF2FF;
+    font-weight: 600;
+  }
+  .checkout-country-option__code {
+    font-size: 11px;
+    color: #6B7280;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    flex-shrink: 0;
+  }
+  .checkout-country-empty {
+    padding: 14px 12px;
+    text-align: center;
+    font-size: 13px;
+    color: #6B7280;
+  }
   .checkout-items {
     display: flex;
     flex-direction: column;
@@ -691,9 +805,41 @@
                   <p class="checkout-field-error" id="checkout-postal-code-error" role="alert" hidden></p>
                 </div>
                 <div class="checkout-field">
-                  <label for="checkout-country">Country</label>
-                  <input type="text" id="checkout-country" name="country" placeholder="Country" aria-describedby="checkout-country-error" aria-invalid="false" value="{{ country_default | default: '' | escape }}">
+                  <label for="checkout-country-trigger">Country / Region *</label>
+                  <div class="checkout-country-combobox" id="checkout-country-combobox">
+                    <input type="hidden" id="checkout-country" name="country" required value="{{ country_default | default: '' | escape }}">
+                    <button
+                      type="button"
+                      id="checkout-country-trigger"
+                      class="checkout-country-trigger"
+                      role="combobox"
+                      aria-haspopup="listbox"
+                      aria-expanded="false"
+                      aria-controls="checkout-country-listbox"
+                      aria-describedby="checkout-country-error"
+                      aria-invalid="false"
+                    >
+                      <span id="checkout-country-label" class="checkout-country-trigger__label{% unless country_default != blank %} checkout-country-trigger__placeholder{% endunless %}">
+                        {{- country_default | default: 'Select country / region' | escape -}}
+                      </span>
+                      <span id="checkout-country-arrow" aria-hidden="true" style="font-size: 11px; color: #6B7280; flex-shrink: 0;">&#9662;</span>
+                    </button>
+                    <div class="checkout-country-menu" id="checkout-country-menu" hidden>
+                      <div class="checkout-country-search-wrap">
+                        <input
+                          type="text"
+                          id="checkout-country-search"
+                          class="checkout-country-search"
+                          placeholder="Search country or code (e.g. UK, US, India)..."
+                          aria-label="Search country or region"
+                          autocomplete="off"
+                        >
+                      </div>
+                      <div class="checkout-country-list" id="checkout-country-listbox" role="listbox" aria-label="Countries"></div>
+                    </div>
+                  </div>
                   <p class="checkout-field-error" id="checkout-country-error" role="alert" hidden></p>
+                  <script type="application/json" id="checkout-countries-json">{{ countries_json }}</script>
                 </div>
               </div>
 
@@ -1180,6 +1326,53 @@
     return '';
   }
 
+  var countriesData = [];
+  var countriesDataEl = document.getElementById('checkout-countries-json');
+  if (countriesDataEl && countriesDataEl.textContent) {
+    try {
+      var parsedCountries = JSON.parse(countriesDataEl.textContent);
+      if (Array.isArray(parsedCountries)) countriesData = parsedCountries;
+    } catch (e) {}
+  }
+
+  var COUNTRY_SEARCH_ALIASES = {
+    'uk': 'GB',
+    'u.k.': 'GB',
+    'great britain': 'GB',
+    'britain': 'GB',
+    'england': 'GB',
+    'scotland': 'GB',
+    'wales': 'GB',
+    'northern ireland': 'GB',
+    'us': 'US',
+    'usa': 'US',
+    'u.s.': 'US',
+    'u.s.a.': 'US',
+    'united states of america': 'US',
+    'bharat': 'IN',
+    'deutschland': 'DE',
+    'uae': 'AE'
+  };
+
+  function findCountryOption(query) {
+    if (!query || !countriesData.length) return null;
+    var q = String(query).trim().toLowerCase();
+    if (!q) return null;
+    var aliasCode = COUNTRY_SEARCH_ALIASES[q];
+    for (var i = 0; i < countriesData.length; i++) {
+      var c = countriesData[i];
+      if ((aliasCode && c.code === aliasCode) || c.code.toLowerCase() === q || c.name.toLowerCase() === q) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  function validateCountry(value) {
+    if (!countriesData.length) return '';
+    return findCountryOption(value) ? '' : 'Select a country / region from the list';
+  }
+
   var FIELD_SPECS = [
     {
       name: 'email',
@@ -1215,7 +1408,14 @@
       requiredMsg: 'Enter a postal code',
       validate: validatePostalCode
     },
-    { name: 'country', inputId: 'checkout-country', errorId: 'checkout-country-error', requiredMsg: 'Enter a country' },
+    {
+      name: 'country',
+      inputId: 'checkout-country',
+      controlId: 'checkout-country-trigger',
+      errorId: 'checkout-country-error',
+      requiredMsg: 'Select a country / region',
+      validate: validateCountry
+    },
     {
       name: 'phone',
       inputId: 'checkout-phone',
@@ -1232,6 +1432,15 @@
     return null;
   }
 
+  function specControl(spec) {
+    if (!spec) return null;
+    if (spec.controlId) {
+      var control = document.getElementById(spec.controlId);
+      if (control) return control;
+    }
+    return document.getElementById(spec.inputId);
+  }
+
   function fieldVal(fieldName) {
     var spec = findSpec(fieldName);
     var el = spec ? document.getElementById(spec.inputId) : null;
@@ -1243,15 +1452,18 @@
     var spec = typeof specOrName === 'string' ? findSpec(specOrName) : specOrName;
     if (!spec) return null;
     var input = document.getElementById(spec.inputId);
+    var control = specControl(spec);
     var errEl = document.getElementById(spec.errorId);
     if (!input) return null;
     if (errEl) {
       errEl.textContent = msg || '';
       errEl.hidden = !msg;
     }
-    input.classList.toggle('is-invalid', Boolean(msg));
-    input.setAttribute('aria-invalid', msg ? 'true' : 'false');
-    return input;
+    if (control) {
+      control.classList.toggle('is-invalid', Boolean(msg));
+      control.setAttribute('aria-invalid', msg ? 'true' : 'false');
+    }
+    return control || input;
   }
 
   function validateSpec(spec) {
@@ -1264,8 +1476,8 @@
     } else if (spec.validate) {
       msg = spec.validate(value, input);
     }
-    setFieldError(spec, msg);
-    return { ok: !msg, input: input };
+    var targetControl = setFieldError(spec, msg);
+    return { ok: !msg, input: targetControl || input };
   }
 
   function focusInvalidField(input) {
@@ -1328,27 +1540,209 @@
     return postCode(body).then(renderCodeResult).catch(function() {});
   }
 
+  var countryCombobox = document.getElementById('checkout-country-combobox');
+  var countryInput = document.getElementById('checkout-country');
+  var countryTrigger = document.getElementById('checkout-country-trigger');
+  var countryLabelEl = document.getElementById('checkout-country-label');
+  var countryArrowEl = document.getElementById('checkout-country-arrow');
+  var countryMenu = document.getElementById('checkout-country-menu');
+  var countrySearchInput = document.getElementById('checkout-country-search');
+  var countryListbox = document.getElementById('checkout-country-listbox');
+  var countryActiveIndex = -1;
+  var filteredCountryList = [];
+
+  function filterCountries(query) {
+    var q = (query || '').trim().toLowerCase();
+    if (!q) return countriesData.slice();
+    var aliasCode = COUNTRY_SEARCH_ALIASES[q];
+    var exact = [];
+    var prefix = [];
+    var partial = [];
+    for (var i = 0; i < countriesData.length; i++) {
+      var c = countriesData[i];
+      var codeLower = c.code.toLowerCase();
+      var nameLower = c.name.toLowerCase();
+      if ((aliasCode && c.code === aliasCode) || codeLower === q || nameLower === q) {
+        exact.push(c);
+      } else if (nameLower.indexOf(q) === 0) {
+        prefix.push(c);
+      } else if (nameLower.indexOf(q) !== -1 || codeLower.indexOf(q) !== -1) {
+        partial.push(c);
+      }
+    }
+    return exact.concat(prefix, partial);
+  }
+
+  function syncCountryDisplay(nameValue) {
+    var matched = findCountryOption(nameValue);
+    var resolvedName = matched ? matched.name : (nameValue || '').trim();
+    if (countryInput) countryInput.value = resolvedName;
+    if (countryLabelEl) {
+      countryLabelEl.textContent = resolvedName || 'Select country / region';
+      countryLabelEl.classList.toggle('checkout-country-trigger__placeholder', !resolvedName);
+    }
+  }
+
+  function renderCountryOptions() {
+    if (!countryListbox) return;
+    countryListbox.textContent = '';
+    var selectedName = countryInput ? countryInput.value.trim().toLowerCase() : '';
+    if (!filteredCountryList.length) {
+      var empty = document.createElement('div');
+      empty.className = 'checkout-country-empty';
+      empty.textContent = 'No countries found';
+      countryListbox.appendChild(empty);
+      return;
+    }
+    filteredCountryList.forEach(function(country, idx) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('data-country-code', country.code);
+      btn.setAttribute('data-country-name', country.name);
+      var isSelected = country.name.toLowerCase() === selectedName;
+      btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+      btn.className = 'checkout-country-option'
+        + (isSelected ? ' is-selected' : '')
+        + (idx === countryActiveIndex ? ' is-active' : '');
+      var nameSpan = document.createElement('span');
+      nameSpan.textContent = country.name;
+      var codeSpan = document.createElement('span');
+      codeSpan.className = 'checkout-country-option__code';
+      codeSpan.textContent = country.code;
+      btn.appendChild(nameSpan);
+      btn.appendChild(codeSpan);
+      btn.addEventListener('click', function() {
+        selectCountry(country);
+      });
+      countryListbox.appendChild(btn);
+    });
+  }
+
+  function openCountryMenu() {
+    if (!countryMenu || !countryTrigger) return;
+    countryMenu.hidden = false;
+    countryTrigger.setAttribute('aria-expanded', 'true');
+    if (countryArrowEl) countryArrowEl.innerHTML = '&#9652;';
+    if (countrySearchInput) countrySearchInput.value = '';
+    filteredCountryList = filterCountries('');
+    countryActiveIndex = 0;
+    renderCountryOptions();
+    if (countrySearchInput) {
+      window.setTimeout(function() { countrySearchInput.focus(); }, 0);
+    }
+  }
+
+  function closeCountryMenu(shouldValidate) {
+    if (!countryMenu || !countryTrigger || countryMenu.hidden) return;
+    countryMenu.hidden = true;
+    countryTrigger.setAttribute('aria-expanded', 'false');
+    if (countryArrowEl) countryArrowEl.innerHTML = '&#9662;';
+    countryActiveIndex = -1;
+    if (shouldValidate) {
+      var countrySpec = findSpec('country');
+      if (countrySpec) validateSpec(countrySpec);
+    }
+  }
+
+  function selectCountry(country) {
+    if (!country) return;
+    var previous = countryInput ? countryInput.value.trim() : '';
+    syncCountryDisplay(country.name);
+    setFieldError('country', '');
+    closeCountryMenu(false);
+    hideAlert();
+    var postalSpec = findSpec('postal_code');
+    var postalInput = postalSpec && document.getElementById(postalSpec.inputId);
+    if (postalInput && (postalInput.value.trim() || postalInput.classList.contains('is-invalid'))) {
+      validateSpec(postalSpec);
+    }
+    if (countryTrigger && typeof countryTrigger.focus === 'function') {
+      countryTrigger.focus();
+    }
+    if (country.name !== previous) {
+      scheduleShippingRefresh(true);
+    }
+  }
+
+  if (countryInput) {
+    syncCountryDisplay(countryInput.value);
+  }
+  if (countryTrigger) {
+    countryTrigger.addEventListener('click', function() {
+      if (countryMenu && countryMenu.hidden) openCountryMenu();
+      else closeCountryMenu(false);
+    });
+    countryTrigger.addEventListener('keydown', function(e) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openCountryMenu();
+      }
+    });
+  }
+  if (countrySearchInput) {
+    countrySearchInput.addEventListener('input', function() {
+      filteredCountryList = filterCountries(countrySearchInput.value);
+      countryActiveIndex = filteredCountryList.length ? 0 : -1;
+      renderCountryOptions();
+    });
+    countrySearchInput.addEventListener('keydown', function(e) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (filteredCountryList.length) {
+          countryActiveIndex = (countryActiveIndex + 1) % filteredCountryList.length;
+          renderCountryOptions();
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (filteredCountryList.length) {
+          countryActiveIndex = countryActiveIndex <= 0 ? filteredCountryList.length - 1 : countryActiveIndex - 1;
+          renderCountryOptions();
+        }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        var chosen = filteredCountryList[countryActiveIndex >= 0 ? countryActiveIndex : 0];
+        if (chosen) selectCountry(chosen);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeCountryMenu(false);
+        if (countryTrigger) countryTrigger.focus();
+      }
+    });
+  }
+  document.addEventListener('click', function(e) {
+    if (countryCombobox && countryMenu && !countryMenu.hidden && !countryCombobox.contains(e.target)) {
+      closeCountryMenu(true);
+    }
+  });
+
   FIELD_SPECS.forEach(function(spec) {
     var input = document.getElementById(spec.inputId);
     if (!input) return;
-    input.addEventListener('input', function() {
-      if (input.classList.contains('is-invalid')) {
-        setFieldError(spec, '');
-      }
-      if (spec.name === 'country') {
+    if (spec.name === 'country') {
+      input.addEventListener('change', function() {
+        syncCountryDisplay(input.value);
+        validateSpec(spec);
         var postalSpec = findSpec('postal_code');
         var postalInput = postalSpec && document.getElementById(postalSpec.inputId);
         if (postalInput && (postalInput.value.trim() || postalInput.classList.contains('is-invalid'))) {
           validateSpec(postalSpec);
         }
+        scheduleShippingRefresh(true);
+      });
+      return;
+    }
+    input.addEventListener('input', function() {
+      if (input.classList.contains('is-invalid')) {
+        setFieldError(spec, '');
       }
-      if (spec.name === 'country' || spec.name === 'state') {
+      if (spec.name === 'state') {
         scheduleShippingRefresh(false);
       }
       hideAlert();
     });
     input.addEventListener('change', function() {
-      if (spec.name === 'country' || spec.name === 'state') {
+      if (spec.name === 'state') {
         scheduleShippingRefresh(true);
       }
     });
@@ -1357,7 +1751,7 @@
         if (input.value.trim() || input.classList.contains('is-invalid')) {
           validateSpec(spec);
         }
-        if (spec.name === 'country' || spec.name === 'state') {
+        if (spec.name === 'state') {
           scheduleShippingRefresh(true);
         }
       }, 0);
@@ -1366,7 +1760,7 @@
       if (input.value.trim() || input.classList.contains('is-invalid')) {
         validateSpec(spec);
       }
-      if (spec.name === 'country' || spec.name === 'state') {
+      if (spec.name === 'state') {
         scheduleShippingRefresh(true);
       }
     });

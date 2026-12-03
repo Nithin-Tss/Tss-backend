@@ -10,8 +10,13 @@ always add up: the total is rounded once and then handed out to the lines.
 Store.prices_include_tax says whether listed prices already contain the tax. If
 so the tax is the part of the price that is tax, and it is not added again.
 """
+import json
 from dataclasses import dataclass, field
 from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
+from functools import lru_cache
+
+from babel import Locale
+import pytz
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
@@ -28,55 +33,20 @@ class TaxResult:
 
 _COUNTRY_ALIASES = {
     "uk": "gb",
-    "gb": "gb",
-    "gbr": "gb",
     "u.k.": "gb",
-    "united kingdom": "gb",
     "great britain": "gb",
     "britain": "gb",
     "england": "gb",
     "scotland": "gb",
     "wales": "gb",
     "northern ireland": "gb",
-    "us": "us",
     "usa": "us",
     "u.s.": "us",
     "u.s.a.": "us",
-    "united states": "us",
     "united states of america": "us",
-    "in": "in",
-    "ind": "in",
-    "india": "in",
     "bharat": "in",
-    "au": "au",
-    "aus": "au",
-    "australia": "au",
-    "ca": "ca",
-    "can": "ca",
-    "canada": "ca",
-    "de": "de",
-    "deu": "de",
-    "germany": "de",
     "deutschland": "de",
-    "fr": "fr",
-    "fra": "fr",
-    "france": "fr",
-    "es": "es",
-    "esp": "es",
-    "spain": "es",
-    "jp": "jp",
-    "jpn": "jp",
-    "japan": "jp",
-    "nz": "nz",
-    "nzl": "nz",
-    "new zealand": "nz",
-    "sg": "sg",
-    "sgp": "sg",
-    "singapore": "sg",
-    "ae": "ae",
-    "are": "ae",
     "uae": "ae",
-    "united arab emirates": "ae",
 }
 
 
@@ -84,10 +54,56 @@ def _norm(value):
     return " ".join((value or "").strip().lower().split())
 
 
+@lru_cache(maxsize=1)
+def country_choices():
+    """ISO-3166 countries with CLDR English display names, sorted alphabetically."""
+    territories = Locale.parse("en").territories
+    return tuple(
+        {"code": code, "name": territories.get(code, name)}
+        for code, name in sorted(
+            pytz.country_names.items(),
+            key=lambda item: territories.get(item[0], item[1]).lower(),
+        )
+    )
+
+
+@lru_cache(maxsize=1)
+def country_choices_json():
+    """JSON representation of `country_choices()` safe to embed inside a script tag."""
+    return json.dumps(list(country_choices()), ensure_ascii=False).replace("</", "<\\/")
+
+
+@lru_cache(maxsize=1)
+def _country_lookup():
+    aliases = dict(_COUNTRY_ALIASES)
+    by_code = {}
+    for entry in country_choices():
+        code_lower = entry["code"].lower()
+        name_lower = _norm(entry["name"])
+        pytz_name = _norm(pytz.country_names.get(entry["code"], ""))
+        by_code[code_lower] = entry["name"]
+        aliases[code_lower] = code_lower
+        aliases[name_lower] = code_lower
+        if pytz_name:
+            aliases.setdefault(pytz_name, code_lower)
+    return aliases, by_code
+
+
 def normalize_country(value):
-    """Canonicalize common country names and ISO/postal abbreviations for matching."""
+    """Canonicalize country names and ISO/postal abbreviations to lowercase ISO-2 codes."""
     cleaned = _norm(value)
-    return _COUNTRY_ALIASES.get(cleaned, cleaned)
+    aliases, _ = _country_lookup()
+    return aliases.get(cleaned, cleaned)
+
+
+def canonical_country_name(value):
+    """Resolve a country name, ISO-2 code, or common alias to its display country name."""
+    cleaned = " ".join((value or "").strip().split())
+    if not cleaned:
+        return ""
+    aliases, by_code = _country_lookup()
+    code = aliases.get(cleaned.lower())
+    return by_code[code] if code and code in by_code else cleaned
 
 
 def rate_for(store, country=None, region=None):

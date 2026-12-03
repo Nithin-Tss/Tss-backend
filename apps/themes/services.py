@@ -118,7 +118,8 @@ _SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 # Revision 66: order confirmation displays Amount due and Pending status for unpaid/COD orders instead of Total paid.
 # Revision 67: upgrade earlier unedited checkout starter revisions (including intermediate BUG-057 and pre-2f681a3 starter copies) and handle partial refunds without showing Amount due.
 # Revision 68: checkout dynamically calculates and displays shipping rates by country/zone and cart weight.
-STARTER_REVISION = 68
+# Revision 69: checkout replaces plain country text input with an accessible searchable Country/Region dropdown backed by dynamic CLDR/ISO-3166 country data.
+STARTER_REVISION = 69
 STARTER_UPGRADES = {
     # Revision 59: every card part carries its place and name in the customizer preview (data-tss-block markers), so hovering
     # and clicking a part works. Stores that got the first version of the snippet (revision 58) are upgraded if they never edited it.
@@ -149,6 +150,8 @@ STARTER_UPGRADES = {
     },
     # Revision 55: the checkout's discount field is also a gift card field ("Discount code or gift card")
     "sections/main-checkout.liquid": {
+        "363c637b30d54fa98141afd04a53b0650761f9aafa074aa6ac90ddd30c86ad6f",  # revision 68 (BUG-066 shipping rates)
+        "2f884be7965ca9bb41409cfb0c6623d3d31f581c610eeb1c623ecfa024b847ea",  # revision 68 (CRLF)
         "df0479483dcd33c5e95b7084779a96feb3ff76aca97b2aad060b05a9be914f51",  # revision 67 (BUG-061)
         "52fc0cfccf7c2480a783cfd39b1fbd150f77c30ad2a3f38d3815cdfbb5dc95d3",  # revision 67 (CRLF)
         "8e81bd0249df3414a58b4218d6787da01c4872ef9e909441521d82c935f551a7",  # revision 66 (BUG-061 initial)

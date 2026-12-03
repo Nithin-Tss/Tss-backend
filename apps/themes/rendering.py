@@ -31,6 +31,7 @@ from apps.catalog.services import (
     ONLINE, collection_product_ids, include_graph, published_collections, published_products, variant_options,
     walk_included,
 )
+from apps.commerce import tax as tax_rules
 from apps.currency import storefront as fx_storefront
 from apps.customers.models import Customer, CustomerAddress
 from apps.orders.models import Order, OrderItem
@@ -4426,6 +4427,8 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
         "success": auth_success or "",
         "order_completed": order_completed,
         "order": order or {},
+        "countries": tax_rules.country_choices() if page == "checkout" else (),
+        "countries_json": Markup(tax_rules.country_choices_json()) if page == "checkout" else Markup("[]"),
         # True in the customizer preview: templates may show hints that shoppers never see
         "design_mode": editor,
         "menu_links": menu_links,

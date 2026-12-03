@@ -40,6 +40,7 @@ from rest_framework.views import APIView
 
 from apps.catalog.models import Collection
 from apps.catalog.services import published_collections, published_products
+from apps.commerce import tax as tax_rules
 from apps.core.origin import _origin_allowed
 from apps.core.permissions import HasStorePermission, IsStoreMember
 from apps.core.tokens import PASSWORD_CLAIM, fingerprint_matches, password_fingerprint
@@ -3028,7 +3029,7 @@ def _checkout_shipping_address_from_data(data, cart):
     open_checkout = cart.checkouts.filter(status=commerce_services.CHECKOUT_OPEN, is_deleted=False).first()
     existing = dict(open_checkout.shipping_address or {}) if open_checkout and isinstance(open_checkout.shipping_address, dict) else {}
     if "country" in data:
-        existing["country"] = (data.get("country") or "").strip()
+        existing["country"] = tax_rules.canonical_country_name(data.get("country") or "")
     if "state" in data or "province" in data:
         state_val = (data.get("state") if "state" in data else data.get("province") or "").strip()
         existing["state"] = state_val
@@ -3149,7 +3150,9 @@ def storefront_checkout(request, store_slug):
         city = (data.get("city") or "").strip()
         state = (data.get("state") or "").strip()
         postal_code = (data.get("postal_code") or "").strip()
-        country = (data.get("country") or "India").strip()
+        has_country = "country" in data
+        raw_country = (data.get("country") or "").strip()
+        country = tax_rules.canonical_country_name(raw_country) if has_country else "India"
         phone = (data.get("phone") or "").strip()
         payment_method = (data.get("payment_method") or "cod").strip().lower()
         if payment_method in ("cash_on_delivery", "cash-on-delivery", "cash on delivery"):
@@ -3170,6 +3173,8 @@ def storefront_checkout(request, store_slug):
             error = "Last name is required." if store.checkout_full_name == "last_only" else "First and last name are required."
         elif not address1 or not city or not postal_code:
             error = "Delivery address, city and postal code are required."
+        elif has_country and not country:
+            error, error_field = "Select a country / region.", "country"
         elif store.checkout_company == "required" and not (data.get("company") or "").strip():
             error = "Company name is required."
         elif store.checkout_address2 == "required" and not address2:
