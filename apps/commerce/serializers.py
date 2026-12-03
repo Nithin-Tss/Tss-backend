@@ -35,17 +35,29 @@ class CheckoutSerializer(serializers.ModelSerializer):
     items = serializers.SerializerMethodField()
     amount_due = serializers.SerializerMethodField()
     gift_cards = serializers.SerializerMethodField()
+    available_shipping_rates = serializers.SerializerMethodField()
+    shipping_available = serializers.SerializerMethodField()
 
     class Meta:
         model = Checkout
         fields = [
             "id", "cart", "customer", "email", "currency", "subtotal", "discount_amount",
             "tax_amount", "shipping_amount", "total_amount", "gift_card_amount", "amount_due",
-            "gift_cards", "status", "shipping_address",
+            "gift_cards", "available_shipping_rates", "shipping_available",
+            "status", "shipping_address",
             "billing_address", "abandoned_at", "recovery_status", "recovered_at",
             "items", "created_at", "updated_at",
         ]
         read_only_fields = fields
+
+    def _shipping_summary(self, checkout):
+        cached = getattr(checkout, "_shipping_summary_cache", None)
+        if cached is None:
+            from . import services
+
+            cached = services.checkout_shipping_summary(checkout)
+            checkout._shipping_summary_cache = cached
+        return cached
 
     def get_items(self, checkout):
         return CheckoutItemSerializer([i for i in checkout.items.all() if not i.is_deleted], many=True).data
@@ -60,6 +72,12 @@ class CheckoutSerializer(serializers.ModelSerializer):
         from . import services
 
         return services.gift_card_lines(checkout)
+
+    def get_available_shipping_rates(self, checkout):
+        return self._shipping_summary(checkout)["shipping_rates"]
+
+    def get_shipping_available(self, checkout):
+        return self._shipping_summary(checkout)["shipping_available"]
 
 
 class StaffCheckoutSerializer(CheckoutSerializer):

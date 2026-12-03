@@ -607,6 +607,82 @@ class ShippingCalculationTests(CommerceTestBase):
         self.assertEqual(checkout.tax_amount, Decimal("99.80"))
         self.assertEqual(checkout.total_amount, Decimal("1147.80"))
 
+    def test_uk_zone_weight_bands_country_aliases_and_missing_us_zone(self):
+        self.variant.weight = Decimal("0.500")
+        self.variant.save()
+        uk = ShippingZone.objects.create(store=self.store, name="UK Zone")
+        ShippingZoneLocation.objects.create(store=self.store, zone=uk, country="UK")
+        r_light = ShippingRate.objects.create(
+            store=self.store, zone=uk, name="UK Light", min_weight=Decimal("0.000"), max_weight=Decimal("1.000"), price=Decimal("4.00")
+        )
+        r_mid = ShippingRate.objects.create(
+            store=self.store, zone=uk, name="UK Heavy", min_weight=Decimal("1.000"), max_weight=Decimal("5.000"), price=Decimal("8.00")
+        )
+
+        # 1.5 kg (qty=3 * 0.5 kg) with UK / United Kingdom / GB matches 1-5 kg (£8.00)
+        for uk_name in ("UK", "United Kingdom", "GB"):
+            checkout = self._checkout(qty=3, country=uk_name)
+            self.assertEqual(checkout.shipping_amount, Decimal("8.00"), uk_name)
+            summary = services.checkout_shipping_summary(checkout)
+            self.assertTrue(summary["shipping_available"])
+            self.assertEqual([r["id"] for r in summary["shipping_rates"]], [str(r_mid.rate_id)])
+
+        # Exact boundary 1.000 kg (qty=2 * 0.5 kg) moves into 1-5 kg band (£8.00), while 0.5 kg (qty=1) uses 0-1 kg (£4.00)
+        cart = services.get_or_create_cart(self.store, session_id="ship")
+        cart.items.filter(is_deleted=False).update(is_deleted=True)
+        services.add_item(cart, self.product, 1)
+        light_checkout = services.start_checkout(cart, email="a@b.com", shipping_address={"city": "London", "country": "UK"})
+        self.assertEqual(light_checkout.shipping_amount, Decimal("4.00"))
+        self.assertEqual(
+            [r["id"] for r in services.checkout_shipping_summary(light_checkout)["shipping_rates"]],
+            [str(r_light.rate_id)],
+        )
+        services.add_item(cart, self.product, 1)  # now 2 * 0.5 kg = 1.0 kg
+        boundary_checkout = services.start_checkout(cart, email="a@b.com", shipping_address={"city": "London", "country": "UK"})
+        self.assertEqual(boundary_checkout.shipping_amount, Decimal("8.00"))
+
+        # Change destination to US when NO US shipping zone exists -> no shipping rate available
+        us_checkout = services.update_checkout(
+            boundary_checkout, shipping_address={"city": "New York", "country": "US"}
+        )
+        us_summary = services.checkout_shipping_summary(us_checkout)
+        self.assertFalse(us_summary["shipping_available"])
+        self.assertEqual(us_summary["shipping_rates"], [])
+        with self.assertRaises(ValidationError):
+            services.place_order(us_checkout, payment_method="cod")
+
+        # Configure US zone -> changing to US returns ONLY matching US zone rate
+        us = ShippingZone.objects.create(store=self.store, name="US Zone")
+        ShippingZoneLocation.objects.create(store=self.store, zone=us, country="United States")
+        r_us = ShippingRate.objects.create(
+            store=self.store, zone=us, name="US Standard", min_weight=Decimal("0.000"), max_weight=Decimal("5.000"), price=Decimal("12.00")
+        )
+        us_checkout = services.update_checkout(us_checkout, shipping_address={"city": "New York", "country": "US"})
+        us_summary = services.checkout_shipping_summary(us_checkout)
+        self.assertTrue(us_summary["shipping_available"])
+        self.assertEqual(us_checkout.shipping_amount, Decimal("12.00"))
+        self.assertEqual([r["id"] for r in us_summary["shipping_rates"]], [str(r_us.rate_id)])
+
+    def test_multiple_matching_rates_and_selected_rate(self):
+        self.variant.weight = Decimal("1.500")
+        self.variant.save()
+        uk = ShippingZone.objects.create(store=self.store, name="UK Zone")
+        ShippingZoneLocation.objects.create(store=self.store, zone=uk, country="United Kingdom")
+        std = ShippingRate.objects.create(
+            store=self.store, zone=uk, name="Standard", min_weight=Decimal("1.000"), max_weight=Decimal("5.000"), price=Decimal("8.00")
+        )
+        exp = ShippingRate.objects.create(
+            store=self.store, zone=uk, name="Express", min_weight=Decimal("1.000"), max_weight=Decimal("5.000"), price=Decimal("15.00")
+        )
+        checkout = self._checkout(qty=1, country="UK")
+        summary = services.checkout_shipping_summary(checkout)
+        self.assertEqual(checkout.shipping_amount, Decimal("8.00"))
+        self.assertEqual({r["id"] for r in summary["shipping_rates"]}, {str(std.rate_id), str(exp.rate_id)})
+
+        updated = services.update_checkout(checkout, shipping_rate_id=exp.rate_id)
+        self.assertEqual(updated.shipping_amount, Decimal("15.00"))
+        self.assertEqual(services.checkout_shipping_summary(updated)["selected_shipping_rate_id"], str(exp.rate_id))
+
 
 class TaxRulesTests(CommerceTestBase):
     """Destination rates, exempt goods and customers, tax-inclusive prices, per-line tax."""

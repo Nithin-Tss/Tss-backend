@@ -126,6 +126,7 @@ class CheckoutInputSerializer(serializers.Serializer):
     discount_code = serializers.CharField(required=False, allow_blank=True, max_length=50)
     gift_card_code = serializers.CharField(required=False, allow_blank=True, max_length=50)
     remove_gift_card = serializers.UUIDField(required=False)
+    shipping_rate_id = serializers.UUIDField(required=False, allow_null=True)
 
     def validate_email(self, value):
         # Customers are matched by email, so store it the way the rest of the app does

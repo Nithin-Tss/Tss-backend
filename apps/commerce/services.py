@@ -309,7 +309,7 @@ def cart_subtotal(cart):
 
 @transaction.atomic
 def start_checkout(cart, email=None, shipping_address=None, billing_address=None, discount_code=None, gift_card_code=None,
-                   remove_gift_card=None):
+                   remove_gift_card=None, shipping_rate_id=None):
     """Freeze the cart's lines into a checkout. Reuses the cart's open checkout."""
     cart = _open_cart(cart)
     refresh_prices(cart)
@@ -369,7 +369,7 @@ def start_checkout(cart, email=None, shipping_address=None, billing_address=None
     return update_checkout(
         checkout, email=email, shipping_address=shipping_address,
         billing_address=billing_address, discount_code=discount_code, gift_card_code=gift_card_code,
-        remove_gift_card=remove_gift_card,
+        remove_gift_card=remove_gift_card, shipping_rate_id=shipping_rate_id,
     )
 
 
@@ -554,7 +554,123 @@ def resolve_checkout_code(store, code):
     raise ValidationError({"code": "This code isn't valid."})
 
 
-def _shipping_rate(store, country, weight, region=None):
+def _matching_shipping_rates(store, country, weight, region=None):
+    """
+    Matching ShippingRate rows at the highest destination specificity tier for
+    `(country, region)` and `weight` (`min_weight <= weight < max_weight`).
+
+    Specificity tiers: 2 = zone matching region, 1 = zone matching whole country
+    or direct country rate, 0 = anywhere rate.
+    """
+    norm_country = tax_rules.normalize_country(country)
+    norm_region = tax_rules._norm(region)
+    weight = Decimal(str(weight or 0))
+    # zone id -> how closely it covers the destination: 2 its region, 1 the whole country
+    covers = {}
+    for loc in store.shipping_zone_locations.select_related("zone").all():
+        loc_country = tax_rules.normalize_country(loc.country)
+        loc_region = tax_rules._norm(loc.region)
+        if not norm_country or loc_country != norm_country or (loc_region and loc_region != norm_region):
+            continue
+        covers[loc.zone_id] = max(covers.get(loc.zone_id, 0), 2 if loc_region else 1)
+
+    matches = []
+    for rate in store.shipping_rates.select_related("zone").all():
+        if rate.zone_id is not None:
+            if rate.zone_id not in covers:
+                continue
+            fit = covers[rate.zone_id]
+        else:
+            rate_country = tax_rules.normalize_country(rate.country)
+            if rate_country and (not norm_country or rate_country != norm_country):
+                continue
+            fit = 1 if rate_country else 0
+        if weight < rate.min_weight or (rate.max_weight is not None and weight >= rate.max_weight):
+            continue
+        matches.append((fit, rate))
+
+    if not matches:
+        return []
+    best_fit = max(fit for fit, _ in matches)
+    tier = [rate for fit, rate in matches if fit == best_fit]
+    tier.sort(key=lambda r: (-r.min_weight, r.price, str(r.rate_id)))
+    return tier
+
+
+def _select_shipping_rate(rates, selected_rate_id=None):
+    if not rates:
+        return None
+    if selected_rate_id:
+        target = str(selected_rate_id)
+        for rate in rates:
+            if str(rate.rate_id) == target:
+                return rate
+    return rates[0]
+
+
+def available_shipping_rates(store, country, weight, region=None):
+    """Return serialized shipping rates matching the destination and cart weight."""
+    return [
+        {
+            "id": str(rate.rate_id),
+            "name": rate.name or (rate.zone.name if rate.zone_id and rate.zone else rate.country or "Standard shipping"),
+            "zone": str(rate.zone_id) if rate.zone_id else None,
+            "zone_name": rate.zone.name if rate.zone_id and rate.zone else "",
+            "country": rate.country or "",
+            "min_weight": str(rate.min_weight),
+            "max_weight": str(rate.max_weight) if rate.max_weight is not None else None,
+            "price": str(_money(rate.price)),
+        }
+        for rate in _matching_shipping_rates(store, country, weight, region)
+    ]
+
+
+def shipping_availability(store, country, weight, region=None, selected_rate_id=None):
+    """
+    Determine available shipping rates and whether checkout can ship to the destination.
+
+    If a store has configured shipping zones or country/weight rates and leaves its fallback
+    `shipping_flat_rate` at 0, destinations/weights with no matching rate have no shipping
+    rate available. Stores without zones/rates, or with a positive flat fallback rate, fall
+    back to `shipping_flat_rate`.
+    """
+    matched_rows = _matching_shipping_rates(store, country, weight, region)
+    rates = available_shipping_rates(store, country, weight, region)
+    selected = _select_shipping_rate(matched_rows, selected_rate_id=selected_rate_id)
+    if selected is not None:
+        return {
+            "available": True,
+            "rates": rates,
+            "selected_rate_id": str(selected.rate_id),
+            "price": _money(selected.price),
+            "message": "",
+        }
+    has_rules = store.shipping_rates.exists() or store.shipping_zones.exists()
+    flat = _money(store.shipping_flat_rate)
+    if has_rules and flat <= ZERO:
+        norm_country = tax_rules.normalize_country(country)
+        msg = (
+            "Enter a shipping country to view available shipping rates."
+            if not norm_country
+            else "No shipping rates are available for the selected country and cart weight."
+        )
+        return {
+            "available": False,
+            "rates": [],
+            "selected_rate_id": None,
+            "price": ZERO,
+            "message": msg,
+        }
+    return {
+        "available": True,
+        "rates": [],
+        "selected_rate_id": None,
+        "price": flat,
+        "message": "",
+    }
+
+
+def _shipping_rate(store, country, weight, region=None, selected_rate_id=None):
     """
     Fee of the best ShippingRate for this destination and cart weight, or None
     if the store has none that fit. A zone rate covering the shopper's region
@@ -562,37 +678,14 @@ def _shipping_rate(store, country, weight, region=None):
     country), which beats an anywhere rate; then the band with the highest
     minimum weight wins.
     """
-    country = (country or "").strip().lower()
-    region = (region or "").strip().lower()
-    # zone id -> how closely it covers the destination: 2 its region, 1 the whole country
-    covers = {}
-    for loc in store.shipping_zone_locations.all():
-        loc_region = loc.region.strip().lower()
-        if loc.country.strip().lower() != country or (loc_region and loc_region != region):
-            continue
-        covers[loc.zone_id] = max(covers.get(loc.zone_id, 0), 2 if loc_region else 1)
-    best = None
-    for rate in store.shipping_rates.all():
-        if rate.zone_id is not None:
-            if rate.zone_id not in covers:
-                continue
-            fit = covers[rate.zone_id]
-        else:
-            rate_country = rate.country.strip().lower()
-            if rate_country and rate_country != country:
-                continue
-            fit = 1 if rate_country else 0
-        if weight < rate.min_weight or (rate.max_weight is not None and weight >= rate.max_weight):
-            continue
-        key = (fit, rate.min_weight)
-        if best is None or key > best[0]:
-            best = (key, rate)
-    return None if best is None else _money(best[1].price)
+    rates = _matching_shipping_rates(store, country, weight, region)
+    chosen = _select_shipping_rate(rates, selected_rate_id=selected_rate_id)
+    return None if chosen is None else _money(chosen.price)
 
 
 def _tax_and_shipping(
     store, subtotal, discount_amount, country=None, weight=ZERO, region=None, lines=None, exempt=False,
-    free_shipping=False,
+    free_shipping=False, selected_rate_id=None,
 ):
     """
     Tax by the store's tax rules (see tax.py), on the discounted lines. Shipping
@@ -604,7 +697,7 @@ def _tax_and_shipping(
     """
     taxable = max(subtotal - discount_amount, ZERO)
 
-    shipping = _shipping_rate(store, country, weight, region)
+    shipping = _shipping_rate(store, country, weight, region, selected_rate_id=selected_rate_id)
     if shipping is None:
         shipping = _money(store.shipping_flat_rate)
     threshold = store.free_shipping_threshold
@@ -622,10 +715,31 @@ def _cart_weight(items):
     return sum(((i.variant.weight or 0) * i.quantity for i in items if i.variant is not None), ZERO)
 
 
+def checkout_shipping_summary(checkout):
+    """Available shipping options, cart weight, and availability status for a checkout."""
+    lines = list(checkout.items.filter(is_deleted=False).select_related("variant"))
+    weight = _cart_weight(lines)
+    address = checkout.shipping_address if isinstance(checkout.shipping_address, dict) else {}
+    country = address.get("country") or ""
+    region = address.get("state") or address.get("region") or address.get("province") or ""
+    selected_id = (checkout.metadata or {}).get("shipping_rate_id")
+    avail = shipping_availability(
+        checkout.store, country=country, weight=weight, region=region, selected_rate_id=selected_id,
+    )
+    return {
+        "cart_weight": str(weight),
+        "weight_unit": getattr(checkout.store, "weight_unit", "kg") or "kg",
+        "shipping_available": avail["available"],
+        "shipping_message": avail["message"],
+        "shipping_rates": avail["rates"],
+        "selected_shipping_rate_id": avail["selected_rate_id"],
+    }
+
+
 @transaction.atomic
 def update_checkout(
     checkout, email=None, shipping_address=None, billing_address=None, discount_code=None, gift_card_code=None,
-    remove_gift_card=None,
+    remove_gift_card=None, shipping_rate_id=None,
 ):
     """Contact, addresses, discount code and gift card code; totals are recomputed from the lines.
 
@@ -644,6 +758,13 @@ def update_checkout(
         checkout.shipping_address = shipping_address
     if billing_address is not None:
         checkout.billing_address = billing_address
+    if shipping_rate_id is not None:
+        metadata = dict(checkout.metadata or {})
+        if str(shipping_rate_id).strip():
+            metadata["shipping_rate_id"] = str(shipping_rate_id).strip()
+        else:
+            metadata.pop("shipping_rate_id", None)
+        checkout.metadata = metadata
 
     checkout.currency = checkout.store.currency  # what the order and the card payment are made in
     fx.snapshot_checkout(checkout)  # the currency the shopper browsed in, and the rate they were shown
@@ -651,13 +772,25 @@ def update_checkout(
     applied_discount = _price_discount(checkout, discount_code)
     lines = list(checkout.items.filter(is_deleted=False).select_related("variant", "product"))
     address = checkout.shipping_address if isinstance(checkout.shipping_address, dict) else {}
+    country = address.get("country")
+    region = address.get("state") or address.get("region") or address.get("province")
+    weight = _cart_weight(lines)
+    chosen_rate_id = (checkout.metadata or {}).get("shipping_rate_id")
+    matched = _matching_shipping_rates(checkout.store, country, weight, region)
+    chosen_rate = _select_shipping_rate(matched, selected_rate_id=chosen_rate_id)
+    metadata = dict(checkout.metadata or {})
+    if chosen_rate is not None:
+        metadata["shipping_rate_id"] = str(chosen_rate.rate_id)
+    else:
+        metadata.pop("shipping_rate_id", None)
+    checkout.metadata = metadata
     checkout.tax_amount, checkout.shipping_amount = _tax_and_shipping(
         checkout.store, checkout.subtotal, checkout.discount_amount,
-        country=address.get("country"), weight=_cart_weight(lines),
-        region=address.get("state") or address.get("region") or address.get("province"),
+        country=country, weight=weight, region=region,
         lines=[{"amount": i.total_price, "taxable": i.product.is_taxable} for i in lines],
         exempt=bool(checkout.customer and checkout.customer.tax_exempt),
         free_shipping=bool(applied_discount and discounts.is_free_shipping(applied_discount)),
+        selected_rate_id=chosen_rate.rate_id if chosen_rate is not None else None,
     )
     checkout.total_amount = tax_rules.grand_total(
         checkout.store, checkout.subtotal, checkout.discount_amount, checkout.tax_amount, checkout.shipping_amount
@@ -818,6 +951,17 @@ def _place_order(checkout, payment_method, payment_reference=None):
     items = list(checkout.items.filter(is_deleted=False).select_related("product", "variant"))
     if not items:
         raise ValidationError("The checkout has no items.")
+
+    address = checkout.shipping_address if isinstance(checkout.shipping_address, dict) else {}
+    avail = shipping_availability(
+        checkout.store,
+        country=address.get("country"),
+        weight=_cart_weight(items),
+        region=address.get("state") or address.get("region") or address.get("province"),
+        selected_rate_id=(checkout.metadata or {}).get("shipping_rate_id"),
+    )
+    if not avail["available"]:
+        raise ValidationError({"shipping_address": avail["message"]})
 
     # Catalogue prices may have moved since the cart was frozen
     for item in items:

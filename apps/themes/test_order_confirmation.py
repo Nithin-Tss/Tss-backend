@@ -250,12 +250,17 @@ class OrderConfirmationPaymentStatusTests(StoreClientMixin, APITestCase):
             "          <div><strong>Total paid:</strong> {{ cur }}{{ order.total_paid | default: '0.00' }}</div>\n"
             "          <div><strong>Amount due:</strong> {{ cur }}{{ order.amount_due | default: order.total }}</div>",
         )
+        rev66_digest = hashlib.sha256(rev66_text.encode("utf-8")).hexdigest()
         ThemeFile.objects.filter(theme=st.theme, file_path="sections/main-checkout.liquid").update(content=rev66_text)
         st.theme.theme_data = {**(st.theme.theme_data or {}), "starter_revision": 66}
         st.theme.save(update_fields=["theme_data"])
         theme_services._files_cache.pop(st.theme_id, None)
         theme_services._prepared.clear()
-        reupgraded = theme_services.get_store_theme(store)
+        theme_services.STARTER_UPGRADES["sections/main-checkout.liquid"].add(rev66_digest)
+        try:
+            reupgraded = theme_services.get_store_theme(store)
+        finally:
+            theme_services.STARTER_UPGRADES["sections/main-checkout.liquid"].discard(rev66_digest)
         self.assertEqual(reupgraded.theme.theme_data["starter_revision"], theme_services.STARTER_REVISION)
         self.assertEqual(
             ThemeFile.objects.get(theme=reupgraded.theme, file_path="sections/main-checkout.liquid").content,

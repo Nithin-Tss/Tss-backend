@@ -606,6 +606,7 @@
           <input type="hidden" name="cart_session" value="{{ cart_session }}">
           <input type="hidden" name="discount_code" id="hidden_discount_code" value="">
           <input type="hidden" name="gift_card_code" id="hidden_gift_card_code" value="">
+          <input type="hidden" name="shipping_rate_id" id="hidden_shipping_rate_id" value="">
 
           <div class="checkout-card">
             <h2 class="checkout-card__title">
@@ -704,6 +705,15 @@
                 </div>
               {%- endif -%}
             </div>
+          </div>
+
+          <div class="checkout-card" id="checkout-shipping-card">
+            <h2 class="checkout-card__title">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
+              Shipping method
+            </h2>
+            <div id="shipping-rates-list" class="checkout-form-grid"></div>
+            <p id="shipping-rates-status" style="font-size: 13px; color: #6B7280; margin: 0;">Calculating available shipping rates…</p>
           </div>
 
           <div class="checkout-card">
@@ -894,6 +904,9 @@
   var discountBadgeFreeshipCode = document.getElementById('discount-badge-freeship-code');
   var discountRemoveBtn = document.getElementById('discount-remove-btn');
   var hiddenDiscount = document.getElementById('hidden_discount_code');
+  var hiddenShippingRate = document.getElementById('hidden_shipping_rate_id');
+  var shippingRatesList = document.getElementById('shipping-rates-list');
+  var shippingRatesStatus = document.getElementById('shipping-rates-status');
 
   var giftCardList = document.getElementById('gift-card-list');
 
@@ -909,9 +922,90 @@
   var totalEl = document.getElementById('summary-grand-total');
 
   var currentDiscount = '';
+  var selectedShippingRateId = '';
+  var shippingAvailable = true;
+  var shippingErrorMessage = '';
   var currency = '{{ cur }}';
 
-  // Shared by apply and remove: paint whatever the server says is applied right now.
+  function formatWeightBand(rate, unit) {
+    var minW = Number(rate.min_weight || 0);
+    var maxW = rate.max_weight === null || rate.max_weight === undefined || rate.max_weight === '' ? null : Number(rate.max_weight);
+    var u = unit || 'kg';
+    if (maxW === null) return minW > 0 ? minW + '+ ' + u : 'All weights';
+    return minW + '–' + maxW + ' ' + u;
+  }
+
+  function renderShippingOptions(data) {
+    var rates = Array.isArray(data.shipping_rates) ? data.shipping_rates : [];
+    shippingAvailable = data.shipping_available !== false;
+    shippingErrorMessage = data.shipping_message || '';
+    selectedShippingRateId = data.selected_shipping_rate_id || (rates[0] && rates[0].id) || '';
+    if (hiddenShippingRate) hiddenShippingRate.value = selectedShippingRateId;
+
+    if (shippingRatesList) {
+      shippingRatesList.textContent = '';
+      rates.forEach(function(rate) {
+        var opt = document.createElement('label');
+        var isSelected = String(rate.id) === String(selectedShippingRateId);
+        opt.className = 'checkout-radio-option' + (isSelected ? ' selected' : '');
+        opt.style.justifyContent = 'space-between';
+
+        var left = document.createElement('div');
+        left.style.cssText = 'display:flex;align-items:center;gap:12px;';
+
+        var radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'shipping_rate_id';
+        radio.value = rate.id;
+        radio.checked = isSelected;
+
+        var info = document.createElement('div');
+        var title = document.createElement('div');
+        title.style.cssText = 'font-weight:600;font-size:14px;';
+        title.textContent = rate.zone_name && rate.name && rate.zone_name !== rate.name
+          ? rate.zone_name + ' — ' + rate.name
+          : (rate.name || rate.zone_name || rate.country || 'Standard shipping');
+        var meta = document.createElement('div');
+        meta.style.cssText = 'font-size:12px;color:#6B7280;margin-top:2px;';
+        meta.textContent = 'Weight band: ' + formatWeightBand(rate, data.weight_unit || 'kg');
+        info.appendChild(title);
+        info.appendChild(meta);
+
+        left.appendChild(radio);
+        left.appendChild(info);
+
+        var price = document.createElement('span');
+        price.style.cssText = 'font-weight:600;font-size:14px;white-space:nowrap;';
+        price.textContent = Number(data.shipping_amount) === 0 && Number(rate.price) > 0
+          ? 'Free'
+          : currency + rate.price;
+
+        opt.appendChild(left);
+        opt.appendChild(price);
+        shippingRatesList.appendChild(opt);
+      });
+    }
+
+    if (shippingRatesStatus) {
+      if (rates.length) {
+        shippingRatesStatus.textContent = '';
+        shippingRatesStatus.style.display = 'none';
+      } else if (!shippingAvailable) {
+        shippingRatesStatus.textContent = shippingErrorMessage || 'No shipping rates available for this destination.';
+        shippingRatesStatus.style.color = '#B91C1C';
+        shippingRatesStatus.style.display = 'block';
+      } else {
+        var flatAmt = data.shipping_amount != null ? data.shipping_amount : '0.00';
+        shippingRatesStatus.textContent = Number(flatAmt) > 0
+          ? 'Standard flat-rate shipping: ' + currency + flatAmt
+          : 'Free standard shipping applies to your destination.';
+        shippingRatesStatus.style.color = '#6B7280';
+        shippingRatesStatus.style.display = 'block';
+      }
+    }
+  }
+
+  // Shared by apply, shipping update, and remove: paint whatever the server says right now.
   function renderCodeResult(data) {
     if (hiddenDiscount) hiddenDiscount.value = data.discount_code || '';
     currentDiscount = data.discount_code || '';
@@ -957,7 +1051,12 @@
     if (amountDueRow) amountDueRow.style.display = Number(data.gift_card_amount) > 0 ? 'flex' : 'none';
     if (amountDueEl) amountDueEl.textContent = (isNaN(dueNow) ? 0 : dueNow).toFixed(2);
 
-    if (shippingEl && data.shipping_amount != null) shippingEl.textContent = currency + data.shipping_amount;
+    renderShippingOptions(data);
+    if (shippingEl) {
+      shippingEl.textContent = shippingAvailable
+        ? (data.shipping_amount != null ? currency + data.shipping_amount : shippingEl.textContent)
+        : 'Not available';
+    }
     if (taxEl && data.tax_amount != null) taxEl.textContent = currency + data.tax_amount;
     if (totalEl && data.total_amount != null) totalEl.textContent = currency + data.total_amount;
   }
@@ -1198,6 +1297,37 @@
     return true;
   }
 
+  var shippingTimer = null;
+  function scheduleShippingRefresh(immediate) {
+    if (!session) return;
+    if (shippingTimer) window.clearTimeout(shippingTimer);
+    if (immediate) {
+      refreshShipping();
+      return;
+    }
+    shippingTimer = window.setTimeout(refreshShipping, 150);
+  }
+
+  function shippingPayload(extra) {
+    var payload = {
+      country: fieldVal('country'),
+      state: fieldVal('state'),
+      postal_code: fieldVal('postal_code'),
+      shipping_rate_id: selectedShippingRateId || ''
+    };
+    if (extra) {
+      Object.keys(extra).forEach(function(k) { payload[k] = extra[k]; });
+    }
+    return payload;
+  }
+
+  function refreshShipping(overrideRateId) {
+    if (!session) return Promise.resolve();
+    var body = shippingPayload({ action: 'calculate_shipping' });
+    if (overrideRateId !== undefined) body.shipping_rate_id = overrideRateId;
+    return postCode(body).then(renderCodeResult).catch(function() {});
+  }
+
   FIELD_SPECS.forEach(function(spec) {
     var input = document.getElementById(spec.inputId);
     if (!input) return;
@@ -1212,12 +1342,23 @@
           validateSpec(postalSpec);
         }
       }
+      if (spec.name === 'country' || spec.name === 'state') {
+        scheduleShippingRefresh(false);
+      }
       hideAlert();
+    });
+    input.addEventListener('change', function() {
+      if (spec.name === 'country' || spec.name === 'state') {
+        scheduleShippingRefresh(true);
+      }
     });
     input.addEventListener('paste', function() {
       window.setTimeout(function() {
         if (input.value.trim() || input.classList.contains('is-invalid')) {
           validateSpec(spec);
+        }
+        if (spec.name === 'country' || spec.name === 'state') {
+          scheduleShippingRefresh(true);
         }
       }, 0);
     });
@@ -1225,8 +1366,21 @@
       if (input.value.trim() || input.classList.contains('is-invalid')) {
         validateSpec(spec);
       }
+      if (spec.name === 'country' || spec.name === 'state') {
+        scheduleShippingRefresh(true);
+      }
     });
   });
+
+  if (shippingRatesList) {
+    shippingRatesList.addEventListener('change', function(e) {
+      var target = e.target;
+      if (!target || target.name !== 'shipping_rate_id') return;
+      selectedShippingRateId = target.value;
+      if (hiddenShippingRate) hiddenShippingRate.value = selectedShippingRateId;
+      refreshShipping(selectedShippingRateId);
+    });
+  }
 
   function hideAlert() {
     if (alertBox) alertBox.style.display = 'none';
@@ -1272,7 +1426,7 @@
       hideAlert();
       discountApplyBtn.disabled = true;
 
-      postCode({ action: 'apply_discount', code: code })
+      postCode(shippingPayload({ action: 'apply_discount', code: code }))
         .then(function(data) {
           renderCodeResult(data);
           discountInput.value = '';
@@ -1286,7 +1440,7 @@
   if (discountRemoveBtn) {
     discountRemoveBtn.addEventListener('click', function(e) {
       e.preventDefault();
-      postCode({ action: 'apply_discount', discount_code: '' })
+      postCode(shippingPayload({ action: 'apply_discount', discount_code: '' }))
         .then(renderCodeResult)
         .catch(function(err) { showAlert(err.message || 'Could not remove that discount.'); });
     });
@@ -1298,15 +1452,15 @@
       var btn = e.target.closest ? e.target.closest('[data-gift-card-id]') : null;
       if (!btn) return;
       e.preventDefault();
-      postCode({ action: 'apply_discount', remove_gift_card: btn.getAttribute('data-gift-card-id') })
+      postCode(shippingPayload({ action: 'apply_discount', remove_gift_card: btn.getAttribute('data-gift-card-id') }))
         .then(renderCodeResult)
         .catch(function(err) { showAlert(err.message || 'Could not remove that gift card.'); });
     });
   }
 
-  // Cards already on this checkout (a reload keeps them) are painted straight away, so what is shown is what is charged
-  if (giftCardList && session) {
-    postCode({ action: 'apply_discount' }).then(renderCodeResult).catch(function() {});
+  // Calculate shipping rates for initial country/cart weight and restore any applied gift cards/discounts
+  if (session) {
+    refreshShipping();
   }
 
   // Handle Order Placement
@@ -1315,6 +1469,13 @@
       e.preventDefault();
       hideAlert();
       if (!validateCheckoutForm()) return;
+      if (!shippingAvailable) {
+        var msg = shippingErrorMessage || 'No shipping rates are available for the selected country and cart weight.';
+        var countryEl = setFieldError('country', msg);
+        showAlert(msg);
+        focusInvalidField(countryEl);
+        return;
+      }
 
       if (selectedPaymentMethod() === 'online_demo') {
         openDemoPayment();
@@ -1337,7 +1498,8 @@
         phone: fieldVal('phone'),
         payment_method: selectedPaymentMethod(),
         notes: notesEl && typeof notesEl.value === 'string' ? notesEl.value.trim() : '',
-        discount_code: currentDiscount
+        discount_code: currentDiscount,
+        shipping_rate_id: selectedShippingRateId || ''
       };
 
       if (submitBtn) {
