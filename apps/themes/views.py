@@ -69,6 +69,7 @@ from apps.commerce import services as commerce_services
 from apps.gift_cards import services as gift_card_services
 from apps.orders import services as orders_services
 from apps.orders.models import Order
+from apps.payments import services as payment_services
 from apps.currency import storefront as fx_storefront
 from . import cart as cart_data
 from .rendering import _collect_fonts, google_fonts_link
@@ -3199,7 +3200,7 @@ def storefront_checkout(request, store_slug):
 @xframe_options_exempt
 def storefront_checkout_order(request, store_slug, order_id):
     store = get_object_or_404(Store, store_slug=store_slug)
-    order = get_object_or_404(Order, store=store, pk=order_id)
+    order = get_object_or_404(Order.objects.prefetch_related("payments__transactions"), store=store, pk=order_id)
     from apps.commerce.models import Checkout
     checkout = Checkout.objects.filter(store=store, metadata__order_id=str(order.pk)).first()
     shipping_addr = dict(checkout.shipping_address or {}) if checkout and checkout.shipping_address else {}
@@ -3212,14 +3213,35 @@ def storefront_checkout_order(request, store_slug, order_id):
         {"title": item.product.title, "quantity": item.quantity, "unit_price": str(item.unit_price), "total": str(item.total)}
         for item in order.items.select_related("product").all()
     ]
-    gift_card_payments = list(order.payments.filter(provider="gift_card", is_deleted=False).order_by("created_at"))
+    active_payments = [p for p in order.payments.all() if not p.is_deleted]
+    gift_card_payments = sorted(
+        (p for p in active_payments if p.provider == "gift_card"),
+        key=lambda p: p.created_at,
+    )
+    payment_method = (checkout.metadata or {}).get("payment_method") if checkout and checkout.metadata else None
+    if not payment_method:
+        non_gc_payments = [p for p in active_payments if p.provider != "gift_card"]
+        if non_gc_payments:
+            payment_method = non_gc_payments[-1].provider
+        elif gift_card_payments:
+            payment_method = "gift_card"
+        else:
+            payment_method = "cod"
+    payment_status = payment_services.order_payment_status(order)
+    total_paid = max(payment_services.paid_total(order), Decimal("0.00")).quantize(Decimal("0.01"))
+    amount_due = max(order.total - total_paid, Decimal("0.00")).quantize(Decimal("0.01"))
     order_data = {
         "id": str(order.pk),
         "order_number": getattr(order, "order_number", str(order.pk)[:8]),
         "email": cust.email if cust else getattr(order, "customer_email", ""),
         "total": str(order.total),
         "shipping_address": shipping_addr,
-        "payment_method": (checkout.metadata or {}).get("payment_method", "cod") if checkout and checkout.metadata else "cod",
+        "payment_method": payment_method,
+        "payment_status": payment_status,
+        "payment_status_label": payment_status.replace("_", " ").capitalize(),
+        "is_paid": payment_status == "paid",
+        "total_paid": str(total_paid),
+        "amount_due": str(amount_due),
         "items": order_items,
         "gift_card_amount": str(sum((p.amount for p in gift_card_payments), Decimal("0.00"))),
         "gift_card_last4": commerce_services.gift_card_last4(checkout) if checkout else None,

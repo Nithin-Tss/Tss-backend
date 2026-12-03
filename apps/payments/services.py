@@ -340,3 +340,34 @@ def paid_total(order):
         total += payment.amount - refunded_total(payment)
 
     return total
+
+
+def order_payment_status(order):
+    """Derive payment status ('paid', 'partially_paid', 'pending', 'partially_refunded', 'refunded') from order payments."""
+    payments = [p for p in order.payments.all() if not p.is_deleted]
+    if not payments:
+        return "paid" if order.total <= 0 else PENDING
+
+    paid_payments = [p for p in payments if p.status in (CAPTURED, PARTIALLY_REFUNDED, REFUNDED)]
+    if not paid_payments:
+        return PENDING
+
+    amount_paid = sum(
+        (
+            p.amount
+            - sum(
+                (t.amount for t in p.transactions.all() if t.transaction_type == REFUND and t.status == SUCCESS),
+                Decimal("0.00"),
+            )
+            for p in paid_payments
+        ),
+        Decimal("0.00"),
+    )
+
+    if amount_paid >= order.total:
+        return "paid"
+
+    if any(p.status in (PARTIALLY_REFUNDED, REFUNDED) for p in paid_payments):
+        return REFUNDED if amount_paid <= 0 else PARTIALLY_REFUNDED
+
+    return "partially_paid" if amount_paid > 0 else PENDING

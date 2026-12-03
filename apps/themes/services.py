@@ -115,7 +115,9 @@ _SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 # Revision 64: the theme's JSON calls (cart, newsletter, wishlist hearts, visit beacon) use the versioned API at
 # {{ shop.api_url }} (/api/v1/storefront/<store_slug>/...). Edited copies are rewritten by migration 0018 instead.
 # Revision 65: checkout validates and highlights all required contact, delivery, and phone fields inline.
-STARTER_REVISION = 65
+# Revision 66: order confirmation displays Amount due and Pending status for unpaid/COD orders instead of Total paid.
+# Revision 67: upgrade earlier unedited checkout starter revisions (including intermediate BUG-057 and pre-2f681a3 starter copies) and handle partial refunds without showing Amount due.
+STARTER_REVISION = 67
 STARTER_UPGRADES = {
     # Revision 59: every card part carries its place and name in the customizer preview (data-tss-block markers), so hovering
     # and clicking a part works. Stores that got the first version of the snippet (revision 58) are upgraded if they never edited it.
@@ -146,6 +148,12 @@ STARTER_UPGRADES = {
     },
     # Revision 55: the checkout's discount field is also a gift card field ("Discount code or gift card")
     "sections/main-checkout.liquid": {
+        "8e81bd0249df3414a58b4218d6787da01c4872ef9e909441521d82c935f551a7",  # revision 66 (BUG-061 initial)
+        "b641324007bfc772516a72acb46cd3934700af86b47dd123976bf2d09e90d456",  # revision 66 (CRLF)
+        "27817a7316ee638fa5356ac74afc42924204032e72f4155da62b87ea3e05a7d2",  # revision 65 (BUG-057 initial)
+        "0cfc636b5a3835dbe8399e1f34780809d54593404eac6256a0626e969fcdb337",  # revision 65 (BUG-057 initial, CRLF)
+        "4f4f1beade06bd5ac263dbbf24d5560abe3e6830f89ee988f0e761131696266e",  # revision 65 (BUG-057)
+        "4c11ef5240d027ae99a3cb7d34dc1c11ac9ae3e5f87893dc54b6f5104cad2e06",  # revision 65 (CRLF)
         "fe27e73e803ab5a3288be45762043aa28f82a3bb38ba356fea3e3d547ebc862f",  # revision 64 (BUG-015)
         "26b970b7d9c7f29601a5b5efbd07d0e30f89283b400b2cf634a6a555b1b8ce76",  # revision 64 (CRLF)
         "523f877385c20ba67aea41d24162e2d3fdb977ec7235aa123b8333d471a0f75f",  # revision 63 (166a763)
@@ -156,6 +164,14 @@ STARTER_UPGRADES = {
         "6d7f6dbc44adfb06e5d3f35bf9b4ae58912003cb3b7ad0db74fc47af8cb75bb4",  # revision 55: same, with CRLF line endings
         "a2c7113d7a8f09f5f4dafbc1f1febb47619295c0e3e8a03b34afe72432de134a",  # revision 54 (2f681a3)
         "1b876dc66923d77b5bf10bd3c698203fde545c631c20e11af42c5fef16c7a3aa",  # revision 54 (CRLF)
+        "e609aed4d7812a427b93bac6339af89c61fdf58d1ca8f508c139b63c44c52e97",  # 0798b4d
+        "a83b570f2becc487594adf14764cfa5553930f62c8048b66d8682a7a92cc03e6",  # 0798b4d (CRLF)
+        "9fe6c99a823b7c49c1011cd2fabbf13a012311f84af1c152a55498bbd654e229",  # e9d2c28
+        "db1ef2b2637a851388cde1f632b98eefc3a0e95bec01c46daf0420898592bb68",  # e9d2c28 (CRLF)
+        "09173dac5e9bd16d27891d03ee481950dfa092ae801545c38e9372d2a05dde45",  # e84d26c
+        "ac1a1780fc01f0ed2e712b6fa8550867162d0a78a502737e9bc65d83d8500425",  # e84d26c (CRLF)
+        "d25002d05d5aad4943402b4e7d3fbf55b75bfabd5d5d78e42302d59b5c375a65",  # c9bcc45
+        "7a2da49cc357f10ddad5e7e77c3538be204de2dbc3c5cb3130b49d4df8791b6c",  # c9bcc45 (CRLF)
     },
     # Revision 42: the account page is built from blocks
     "templates/account.liquid": {

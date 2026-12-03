@@ -550,12 +550,27 @@
       </p>
 
       <div class="checkout-confirmation__details">
+        {%- assign pay_status = order.payment_status | default: 'pending' | downcase -%}
+        {%- assign pay_status_label = order.payment_status_label | default: pay_status | replace: '_', ' ' | capitalize -%}
         <div><strong>Shipping address:</strong> {{ order.shipping_address.first_name }} {{ order.shipping_address.last_name }}, {{ order.shipping_address.address1 }}, {{ order.shipping_address.city }} {{ order.shipping_address.postal_code }}</div>
         <div><strong>Payment method:</strong> {{ order.payment_method | default: 'Cash on Delivery' | upcase }}</div>
+        <div><strong>Payment status:</strong> {{ pay_status_label }}</div>
         {%- for card in order.gift_cards -%}
           <div><strong>Gift card &bull;&bull;&bull;&bull; {{ card.last4 }}:</strong> -{{ cur }}{{ card.amount }}</div>
         {%- endfor -%}
-        <div><strong>Total paid:</strong> {{ cur }}{{ order.total }}</div>
+        {%- if pay_status == 'paid' -%}
+          <div><strong>Total paid:</strong> {{ cur }}{{ order.total_paid | default: order.total }}</div>
+        {%- elsif pay_status == 'partially_paid' -%}
+          <div><strong>Total paid:</strong> {{ cur }}{{ order.total_paid | default: '0.00' }}</div>
+          <div><strong>Amount due:</strong> {{ cur }}{{ order.amount_due | default: order.total }}</div>
+        {%- elsif pay_status == 'partially_refunded' -%}
+          <div><strong>Total paid:</strong> {{ cur }}{{ order.total_paid | default: '0.00' }}</div>
+          <div><strong>Order total:</strong> {{ cur }}{{ order.total }}</div>
+        {%- elsif pay_status == 'refunded' -%}
+          <div><strong>Order total:</strong> {{ cur }}{{ order.total }}</div>
+        {%- else -%}
+          <div><strong>Amount due:</strong> {{ cur }}{{ order.amount_due | default: order.total }}</div>
+        {%- endif -%}
       </div>
 
       {%- if order.items.size > 0 -%}
