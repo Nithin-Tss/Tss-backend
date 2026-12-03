@@ -13,6 +13,7 @@ from django.test import override_settings
 from rest_framework.test import APIClient, APITestCase
 from rest_framework_simplejwt.tokens import AccessToken
 
+from apps.core.tokens import REFRESH_COOKIE_NAME
 from apps.identity.models import User
 
 REAL_HASHERS = [
@@ -43,6 +44,16 @@ class AuthFlowTest(APITestCase):
     def me(self, token):
         return self.client.get("/api/v1/auth/me/", HTTP_AUTHORIZATION=f"Bearer {token}")
 
+    def refresh_cookie(self, client=None):
+        """The refresh token the last login/signup/refresh left in this client's cookie jar."""
+        return (client or self.client).cookies[REFRESH_COOKIE_NAME].value
+
+    def set_refresh_cookie(self, raw, client=None):
+        (client or self.client).cookies[REFRESH_COOKIE_NAME] = raw
+
+    def refresh(self, client=None):
+        return (client or self.client).post("/api/v1/auth/refresh/", {}, format="json")
+
     # ---------------------------------------------------------- the main flow
 
     def test_signup_then_login_then_use_the_api(self):
@@ -50,12 +61,18 @@ class AuthFlowTest(APITestCase):
         self.assertEqual(r.status_code, 201, r.content)
         body = r.json()
         self.assertEqual(body["user"]["email"], "asha.rao@example.com")
-        self.assertEqual(set(body) >= {"access", "refresh", "user", "stores"}, True)
+        self.assertEqual(set(body) >= {"access", "user", "stores"}, True)
+        self.assertNotIn("refresh", body)  # the refresh token is never handed to JS
+
+        cookie = r.cookies[REFRESH_COOKIE_NAME]
+        self.assertTrue(cookie["httponly"])
+        self.assertEqual(cookie["samesite"], "Lax")
         self.assertEqual(self.me(body["access"]).status_code, 200)
 
         r = self.login(email="ASHA.RAO@example.com")  # email is case-insensitive
         self.assertEqual(r.status_code, 200, r.content)
-        access, refresh = r.json()["access"], r.json()["refresh"]
+        self.assertNotIn("refresh", r.json())
+        access = r.json()["access"]
 
         r = self.me(access)
         self.assertEqual(r.status_code, 200)
@@ -67,8 +84,8 @@ class AuthFlowTest(APITestCase):
         self.assertEqual(claims["user_id"], body["user"]["id"])
         self.assertEqual(claims["exp"] - claims["iat"], 15 * 60)
 
-        # refresh gives a new working pair
-        r = self.client.post("/api/v1/auth/refresh/", {"refresh": refresh}, format="json")
+        # the refresh cookie (sent automatically) gives a new working pair
+        r = self.refresh()
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(self.me(r.json()["access"]).status_code, 200)
 
@@ -111,13 +128,15 @@ class AuthFlowTest(APITestCase):
     # ---------------------------------------------------------------- tokens
 
     def test_bad_tokens_are_rejected(self):
-        tokens = self.signup().json()
+        signup = self.signup()
+        tokens = signup.json()
+        raw_refresh = signup.cookies[REFRESH_COOKIE_NAME].value
         user = User.objects.get(email="asha.rao@example.com")
-        self.client.cookies.clear()  # drop the session cookie from sign-up: tokens only
+        self.client.cookies.clear()  # drop the session (and refresh) cookie from sign-up: tokens only
 
         self.assertEqual(self.client.get("/api/v1/auth/me/").status_code, 401)        # none
         self.assertEqual(self.me(tokens["access"][:-3] + "abc").status_code, 401)     # tampered
-        self.assertEqual(self.me(tokens["refresh"]).status_code, 401)                 # wrong type
+        self.assertEqual(self.me(raw_refresh).status_code, 401)                       # wrong type
 
         forged = jwt.encode(
             jwt.decode(tokens["access"], options={"verify_signature": False}),
@@ -131,7 +150,8 @@ class AuthFlowTest(APITestCase):
         expired.set_exp(lifetime=timedelta(seconds=-1))
         self.assertEqual(self.me(str(expired)).status_code, 401)                      # expired
 
-        r = self.client.post("/api/v1/auth/refresh/", {"refresh": tokens["access"]}, format="json")
+        self.set_refresh_cookie(tokens["access"])
+        r = self.refresh()
         self.assertEqual(r.status_code, 401)                                          # access as refresh
 
     def test_changing_password_signs_out_old_tokens(self):
@@ -141,7 +161,7 @@ class AuthFlowTest(APITestCase):
         user.save()
 
         self.assertEqual(self.me(tokens["access"]).status_code, 401)
-        r = self.client.post("/api/v1/auth/refresh/", {"refresh": tokens["refresh"]}, format="json")
+        r = self.refresh()
         self.assertEqual(r.status_code, 401)
         self.assertEqual(self.login(password="Brand-new-pass-789").status_code, 200)
 
@@ -149,7 +169,8 @@ class AuthFlowTest(APITestCase):
         self.signup()
 
         def refresh_minutes(**extra):
-            refresh = self.login(**extra).json()["refresh"]
+            self.login(**extra)
+            refresh = self.refresh_cookie()
             claims = jwt.decode(refresh, settings.SECRET_KEY, algorithms=["HS256"])
             return round((claims["exp"] - claims["iat"]) / 60)
 
@@ -208,25 +229,34 @@ class AuthFlowTest(APITestCase):
 
     def test_replay_within_grace_returns_same_pair_and_keeps_sign_in(self):
         """Two tabs (or a lost response) using the same refresh token: both stay signed in."""
-        refresh = self.signup().json()["refresh"]
-        post = lambda raw: self.client.post("/api/v1/auth/refresh/", {"refresh": raw}, format="json")
+        self.signup()
+        refresh = self.refresh_cookie()
+
+        def post(raw):
+            self.set_refresh_cookie(raw)
+            return self.refresh()
+
         first = post(refresh)
         second = post(refresh)
 
         self.assertEqual(second.status_code, 200, second.content)
         self.assertEqual(second.json(), first.json())
         self.assertEqual(self.me(first.json()["access"]).status_code, 200)
-        self.assertEqual(post(first.json()["refresh"]).status_code, 200)
+        self.assertEqual(post(first.cookies[REFRESH_COOKIE_NAME].value).status_code, 200)
 
     def test_replaying_an_old_refresh_token_ends_the_whole_sign_in(self):
-        refresh = self.signup().json()["refresh"]
-        newer = self.client.post("/api/v1/auth/refresh/", {"refresh": refresh}, format="json").json()
+        self.signup()
+        refresh = self.refresh_cookie()
+        newer = self.refresh()
+        newer_access, newer_refresh = newer.json()["access"], newer.cookies[REFRESH_COOKIE_NAME].value
 
         with self._after_grace():
-            self.assertEqual(self.client.post("/api/v1/auth/refresh/", {"refresh": refresh}, format="json").status_code, 401)
+            self.set_refresh_cookie(refresh)
+            self.assertEqual(self.refresh().status_code, 401)
         # the legitimate holder's newest token and access token died with it
-        self.assertEqual(self.client.post("/api/v1/auth/refresh/", {"refresh": newer["refresh"]}, format="json").status_code, 401)
-        self.assertEqual(self.me(newer["access"]).status_code, 401)
+        self.set_refresh_cookie(newer_refresh)
+        self.assertEqual(self.refresh().status_code, 401)
+        self.assertEqual(self.me(newer_access).status_code, 401)
 
     def test_reusing_an_old_refresh_token_is_refused(self):
         """Sign in (R1), rotate R1 -> R2, then replay R1: refused and the token family revoked."""
@@ -234,15 +264,16 @@ class AuthFlowTest(APITestCase):
         self.client.cookies.clear()  # tokens only, no session from sign-up
 
         def refresh(raw):
-            return self.client.post("/api/v1/auth/refresh/", {"refresh": raw}, format="json")
+            self.set_refresh_cookie(raw)
+            return self.refresh()
 
         r = self.login()
         self.assertEqual(r.status_code, 200, r.content)
-        r1 = r.json()["refresh"]
+        r1 = self.refresh_cookie()
 
         r = refresh(r1)
         self.assertEqual(r.status_code, 200, r.content)
-        r2, r2_access = r.json()["refresh"], r.json()["access"]
+        r2, r2_access = r.cookies[REFRESH_COOKIE_NAME].value, r.json()["access"]
         self.assertNotEqual(r2, r1)  # rotated
         self.assertEqual(self.me(r2_access).status_code, 200)
 
@@ -254,22 +285,25 @@ class AuthFlowTest(APITestCase):
         self.assertEqual(self.me(r2_access).status_code, 401)
 
     def test_refresh_token_is_single_use(self):
-        refresh = self.signup().json()["refresh"]
+        self.signup()
+        refresh = self.refresh_cookie()
 
-        first = self.client.post("/api/v1/auth/refresh/", {"refresh": refresh}, format="json")
+        first = self.refresh()
         self.assertEqual(first.status_code, 200, first.content)
         with self._after_grace():
-            again = self.client.post("/api/v1/auth/refresh/", {"refresh": refresh}, format="json")
+            self.set_refresh_cookie(refresh)
+            again = self.refresh()
         self.assertEqual(again.status_code, 401)  # reused (e.g. stolen) token; also ends the sign-in
 
     def test_logout_revokes_refresh_token_and_ends_session(self):
         tokens = self.signup().json()
         self.assertEqual(self.client.get("/api/v1/auth/me/").status_code, 200)  # session cookie
 
-        r = self.client.post("/api/v1/auth/logout/", {"refresh": tokens["refresh"]}, format="json")
+        r = self.client.post("/api/v1/auth/logout/", {}, format="json")
         self.assertEqual(r.status_code, 204)
+        self.assertEqual(self.client.cookies[REFRESH_COOKIE_NAME].value, "")  # cookie cleared
 
-        r = self.client.post("/api/v1/auth/refresh/", {"refresh": tokens["refresh"]}, format="json")
+        r = self.refresh()
         self.assertEqual(r.status_code, 401)
         self.assertEqual(self.me(tokens["access"]).status_code, 401)            # access token: at once
         self.client.credentials()
@@ -277,17 +311,20 @@ class AuthFlowTest(APITestCase):
 
     def test_logout_ends_only_that_sign_in(self):
         self.signup()
-        phone = self.login().json()
-        laptop = self.login().json()
+        creds = {"email": "asha.rao@example.com", "password": "Sturdy-pass-123"}
+        phone, laptop = APIClient(), APIClient()
+        phone_access = phone.post("/api/v1/auth/login/", creds, format="json").json()["access"]
+        laptop_access = laptop.post("/api/v1/auth/login/", creds, format="json").json()["access"]
 
-        self.client.post("/api/v1/auth/logout/", {"refresh": phone["refresh"]}, format="json")
-        self.assertEqual(self.me(phone["access"]).status_code, 401)
-        self.assertEqual(self.me(laptop["access"]).status_code, 200)
+        phone.post("/api/v1/auth/logout/", {}, format="json")
+        self.assertEqual(self.me(phone_access).status_code, 401)
+        self.assertEqual(self.me(laptop_access).status_code, 200)
 
     def test_logout_always_succeeds(self):
         r = self.client.post("/api/v1/auth/logout/", {}, format="json")
         self.assertEqual(r.status_code, 204)
-        r = self.client.post("/api/v1/auth/logout/", {"refresh": "garbage"}, format="json",
+        self.set_refresh_cookie("garbage")
+        r = self.client.post("/api/v1/auth/logout/", {}, format="json",
                              HTTP_AUTHORIZATION="Bearer expired-or-garbage")
         self.assertEqual(r.status_code, 204)
 
@@ -323,29 +360,28 @@ class AuthFlowTest(APITestCase):
     def test_change_password_signs_out_the_other_browser(self):
         """Signed in on browsers A and B; A changes the password -> B is out, A stays in."""
         self.signup()
-        browser_a = self.login().json()
-        browser_b = self.login().json()
-        self.assertEqual(self.me(browser_b["access"]).status_code, 200)
+        creds = {"email": "asha.rao@example.com", "password": "Sturdy-pass-123"}
+        browser_a, browser_b = APIClient(), APIClient()
+        a_access = browser_a.post("/api/v1/auth/login/", creds, format="json").json()["access"]
+        b_access = browser_b.post("/api/v1/auth/login/", creds, format="json").json()["access"]
+        self.assertEqual(self.me(b_access).status_code, 200)
 
-        def refresh(raw):
-            return self.client.post("/api/v1/auth/refresh/", {"refresh": raw}, format="json")
-
-        r = self.client.post(
+        r = browser_a.post(
             "/api/v1/auth/password/",
             {"currentPassword": "Sturdy-pass-123", "newPassword": "Brand-new-pass-789",
              "confirmPassword": "Brand-new-pass-789"},
-            format="json", HTTP_AUTHORIZATION=f"Bearer {browser_a['access']}",
+            format="json", HTTP_AUTHORIZATION=f"Bearer {a_access}",
         )
         self.assertEqual(r.status_code, 200, r.content)
-        browser_a = r.json()
+        a_access = r.json()["access"]
 
         # Browser B: any API call, or its next refresh, signs it out.
-        self.assertEqual(self.me(browser_b["access"]).status_code, 401)
-        self.assertEqual(refresh(browser_b["refresh"]).status_code, 401)
+        self.assertEqual(self.me(b_access).status_code, 401)
+        self.assertEqual(self.refresh(browser_b).status_code, 401)
 
         # Browser A: still signed in, and keeps refreshing.
-        self.assertEqual(self.me(browser_a["access"]).status_code, 200)
-        r = refresh(browser_a["refresh"])
+        self.assertEqual(self.me(a_access).status_code, 200)
+        r = self.refresh(browser_a)
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(self.me(r.json()["access"]).status_code, 200)
 
