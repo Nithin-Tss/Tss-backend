@@ -3,8 +3,10 @@ JWT login tokens (djangorestframework-simplejwt), backed by Django sessions.
 
 After sign-in the client gets two tokens:
 - access  (15 min):  sent as "Authorization: Bearer <access>" on every request
-- refresh (JWT_REFRESH_DAYS, 7 by default; JWT_REMEMBER_ME_DAYS, 90, with "remember me"): only sent to /auth/refresh/ to get
-  a new access token when the old one expires.
+- refresh (JWT_REFRESH_DAYS, 7 by default; JWT_REMEMBER_ME_DAYS, 90, with "remember me"): never
+  handed to JS. It travels only in an HttpOnly, Secure, SameSite=Lax cookie
+  (REFRESH_COOKIE_NAME, set/cleared below) that the browser sends by itself to
+  /auth/refresh/ and /auth/logout/.
   The sign-in itself ends at a fixed time after it started (refreshing
   does not extend it).
 
@@ -35,6 +37,12 @@ from apps.audit import services as audit
 PASSWORD_CLAIM = "pwd"
 REMEMBER_CLAIM = "remember"
 SESSION_CLAIM = "sid"
+
+# The refresh token never reaches JS: it travels only in this cookie, scoped to the auth
+# endpoints that need it (refresh, logout). TrustedOrigin (apps/core/origin.py) plus
+# SameSite=Lax keep another site from riding it.
+REFRESH_COOKIE_NAME = "refresh_token"
+REFRESH_COOKIE_PATH = "/api/v1/auth/"
 
 # Keys inside the session row
 SESSION_USER = "jwt_user_id"
@@ -181,6 +189,27 @@ def refresh_tokens(raw_refresh):
             metadata={"sessionEnded": True},
         )
     raise expired
+
+
+def refresh_cookie_max_age(raw_refresh):
+    """Seconds until `raw_refresh` expires, for the cookie's Max-Age."""
+    return max(1, int(RefreshToken(raw_refresh)["exp"] - time.time()))
+
+
+def set_refresh_cookie(response, raw_refresh):
+    response.set_cookie(
+        REFRESH_COOKIE_NAME,
+        raw_refresh,
+        max_age=refresh_cookie_max_age(raw_refresh),
+        path=REFRESH_COOKIE_PATH,
+        httponly=True,
+        secure=not settings.DEBUG,
+        samesite="Lax",
+    )
+
+
+def clear_refresh_cookie(response):
+    response.delete_cookie(REFRESH_COOKIE_NAME, path=REFRESH_COOKIE_PATH, samesite="Lax")
 
 
 def end_token_session(raw_token):

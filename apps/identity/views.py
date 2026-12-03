@@ -10,7 +10,8 @@ from rest_framework.views import APIView
 from apps.audit.services import record as audit_record
 from apps.core.origin import TrustedOrigin
 from apps.core.tokens import (
-    REMEMBER_CLAIM, SessionStore, SESSION_CLAIM, end_token_session, issue_tokens, refresh_tokens,
+    clear_refresh_cookie, REFRESH_COOKIE_NAME, REMEMBER_CLAIM, set_refresh_cookie, SessionStore,
+    SESSION_CLAIM, end_token_session, issue_tokens, refresh_tokens,
 )
 from apps.tenancy.access import accept_invitations
 from apps.tenancy.services import ACTIVE, stores_for_user
@@ -25,7 +26,7 @@ from .serializers import (
 )
 
 
-def session_payload(user, tokens=None):
+def session_payload(user, access=None):
     payload = {
         "user": {
             "id": str(user.pk),
@@ -41,8 +42,8 @@ def session_payload(user, tokens=None):
         "stores": stores_for_user(user),
     }
 
-    if tokens:
-        payload.update(tokens)  # "access" and "refresh"
+    if access:
+        payload["access"] = access
 
     return payload
 
@@ -80,7 +81,7 @@ def mark_email_verified(user):
 
 
 class SignupView(PublicAuthView):
-    """POST /api/v1/auth/signup/  -> {user, stores, access, refresh}"""
+    """POST /api/v1/auth/signup/  -> {user, stores, access} + refresh token cookie"""
 
     def post(self, request):
         serializer = SignupSerializer(data=request.data)
@@ -98,13 +99,16 @@ class SignupView(PublicAuthView):
 
         self._sync_customer(user, request)
 
-        return Response(
+        tokens = issue_tokens(user, remember_me=True)
+        response = Response(
             {
                 "message": "Account created.",
-                **session_payload(user, issue_tokens(user, remember_me=True)),
+                **session_payload(user, tokens["access"]),
             },
             status=status.HTTP_201_CREATED,
         )
+        set_refresh_cookie(response, tokens["refresh"])
+        return response
 
     def _sync_customer(self, user, request):
         import uuid
@@ -229,59 +233,59 @@ class LoginView(PublicAuthView):
         tokens = issue_tokens(user, remember_me=remember_me)
         audit_record("auth.login", request=request, user=user, resource="auth", status_code=200)
 
-        return Response(
+        response = Response(
             {
                 "message": "Signed in.",
-                **session_payload(user, tokens),
+                **session_payload(user, tokens["access"]),
             },
             status=status.HTTP_200_OK,
         )
-
-
-class RefreshSerializer(serializers.Serializer):
-    refresh = serializers.CharField()
+        set_refresh_cookie(response, tokens["refresh"])
+        return response
 
 
 class RefreshView(PublicAuthView):
-    """POST /api/v1/auth/refresh/  {refresh} -> {access, refresh}"""
+    """POST /api/v1/auth/refresh/  (refresh token cookie) -> {access} + rotated cookie"""
 
     throttle_scope = "auth_refresh"  # not the 10/min sign-in limit: a throttled refresh would end the session
 
     def post(self, request):
-        serializer = RefreshSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        return Response(refresh_tokens(serializer.validated_data["refresh"]))
+        raw_refresh = request.COOKIES.get(REFRESH_COOKIE_NAME, "")
+        if not raw_refresh:
+            return Response({"detail": "Session expired. Please sign in again."}, status=status.HTTP_401_UNAUTHORIZED)
 
-
-class LogoutSerializer(serializers.Serializer):
-    refresh = serializers.CharField(required=False, allow_blank=True)
+        tokens = refresh_tokens(raw_refresh)
+        response = Response({"access": tokens["access"]})
+        set_refresh_cookie(response, tokens["refresh"])
+        return response
 
 
 class LogoutView(APIView):
     """
-    POST /api/v1/auth/logout/  {refresh}  -> 204
+    POST /api/v1/auth/logout/  (refresh token cookie)  -> 204
 
     Ends this sign-in: its access and refresh tokens stop working at once,
-    and the session cookie (if any) is cleared. Works even with an expired
-    access token, so the client can always sign out.
+    the refresh cookie and the session cookie (if any) are cleared. Works
+    even with an expired access token, so the client can always sign out.
     """
 
     authentication_classes = []
     permission_classes = [AllowAny, TrustedOrigin]
 
     def post(self, request):
-        serializer = LogoutSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        raw_refresh = request.COOKIES.get(REFRESH_COOKIE_NAME, "")
 
-        if serializer.validated_data.get("refresh"):
-            end_token_session(serializer.validated_data["refresh"])
+        if raw_refresh:
+            end_token_session(raw_refresh)
 
         # This view skips DRF authentication so a dead token can still sign out; the cookie session says who it was
         user = request._request.user if request._request.user.is_authenticated else None
         logout(request._request)
         if user is not None:
             audit_record("auth.logout", request=request, user=user, resource="auth", status_code=204)
-        return Response(status=status.HTTP_204_NO_CONTENT)
+        response = Response(status=status.HTTP_204_NO_CONTENT)
+        clear_refresh_cookie(response)
+        return response
 
 
 class ChangePasswordView(APIView):
@@ -322,10 +326,13 @@ class ChangePasswordView(APIView):
 
         audit_record("auth.password_changed", request=request, user=user, resource="auth", status_code=200)
 
-        return Response({
+        tokens = issue_tokens(user, remember_me=remember_me)
+        response = Response({
             "message": "Password changed.",
-            **issue_tokens(user, remember_me=remember_me),
+            "access": tokens["access"],
         })
+        set_refresh_cookie(response, tokens["refresh"])
+        return response
 
 
 class MFAView(APIView):

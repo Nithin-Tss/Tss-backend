@@ -409,6 +409,9 @@ CORS_ALLOWED_ORIGINS = env_list(
     'CORS_ALLOWED_ORIGINS',
     'http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174',
 )
+# The refresh token travels as an HttpOnly cookie (apps/core/tokens.py): the browser must be
+# allowed to send and store it on cross-origin requests to the API.
+CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_HEADERS = [
     'accept',
     'authorization',

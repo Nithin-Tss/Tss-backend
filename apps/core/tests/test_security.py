@@ -106,6 +106,11 @@ class AccountTestBase(APITestCase):
         extra = {"HTTP_AUTHORIZATION": f"Bearer {token}"} if token else {}
         return self.client.post(url, body, format="json", **extra)
 
+    def refresh_cookie(self):
+        """The refresh token the last login/signup/refresh left in this client's cookie jar."""
+        from apps.core.tokens import REFRESH_COOKIE_NAME
+        return self.client.cookies[REFRESH_COOKIE_NAME].value
+
 
 # ======================================================================= password reset
 
@@ -171,16 +176,15 @@ class PasswordResetTest(AccountTestBase):
         self.assertEqual(self.login(password=NEW_PASSWORD).status_code, 200)  # unchanged by the replay
 
     def test_reset_signs_out_every_device(self):
-        access = self.login().json()["access"]
-        refresh = self.login().json()["refresh"]
+        access = self.login().json()["access"]  # also leaves this sign-in's refresh token in the cookie jar
         browser = APIClient()
         browser.force_login(self.user)
         self.assertEqual(browser.get("/api/v1/auth/me/").status_code, 200)
 
-        self.confirm(self.request_link())
+        self.confirm(self.request_link())  # doesn't touch cookies: the refresh cookie above still applies
 
         self.assertEqual(self.me(access).status_code, 401)
-        self.assertEqual(self.post("/api/v1/auth/refresh/", {"refresh": refresh}).status_code, 401)
+        self.assertEqual(self.post("/api/v1/auth/refresh/", {}).status_code, 401)
         self.assertEqual(browser.get("/api/v1/auth/me/").status_code, 401)
 
     def test_opening_the_link_proves_the_email_address(self):
@@ -989,7 +993,10 @@ class HardeningTest(AccountTestBase):
             self.assertEqual(ok["Access-Control-Allow-Origin"], allowed)
             self.assertNotIn("Access-Control-Allow-Origin", bad)
             self.assertNotEqual(ok["Access-Control-Allow-Origin"], "*")
-            self.assertNotIn("Access-Control-Allow-Credentials", ok)  # cookies are not shared cross-site
+            # The refresh-token cookie travels cross-origin too, but only to this exact, configured
+            # frontend -- never a wildcard -- and an unlisted origin gets no such header at all.
+            self.assertEqual(ok["Access-Control-Allow-Credentials"], "true")
+            self.assertNotIn("Access-Control-Allow-Credentials", bad)
 
             actual = self.client.post("/api/v1/auth/login/", {"email": "x@y.com", "password": "x"},
                                       format="json", HTTP_ORIGIN=evil)
