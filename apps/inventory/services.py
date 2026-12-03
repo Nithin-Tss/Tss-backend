@@ -50,6 +50,14 @@ EFFECTS = {
     "order_fulfilled": (0, -1, 0, 0),
     "refund_restock": (+1, 0, 0, 0),
     "incoming_received": (+1, 0, 0, -1),
+    # A transfer was marked in transit: stock leaves the source's available count and is tracked as
+    # incoming at the destination until it's actually received (incoming_received, above, handles that).
+    "transfer_shipped": (-1, 0, 0, 0),
+    "transfer_incoming": (0, 0, 0, +1),
+    # An in-transit transfer was cancelled before (full) receipt: reverse the two effects above for
+    # whatever quantity never arrived.
+    "transfer_shipped_cancelled": (+1, 0, 0, 0),
+    "transfer_incoming_cancelled": (0, 0, 0, -1),
 }
 
 UNAVAILABLE_REASONS = ("damaged", "quality_control", "safety_stock", "other")
@@ -469,6 +477,30 @@ def receive(variant, location, quantity, user_id=None, source="purchase_order", 
     """New stock arrived (purchase order or transfer)."""
     return _call(variant, location, "incoming_received", delta=quantity, user_id=user_id,
                  source=source, reference_id=reference_id)
+
+
+@transaction.atomic
+def ship_transfer(variant, source_location, destination, quantity, user_id=None, reference_id=None):
+    """
+    A transfer was marked in transit: take `quantity` out of the source's available stock and record
+    it as incoming at the destination (not yet on the destination's available/on-hand count). Blocked,
+    same as any other reason, if the source doesn't have enough and the variant doesn't continue
+    selling past zero.
+    """
+    _call(variant, source_location, "transfer_shipped", delta=quantity, user_id=user_id,
+          source="transfer", reference_id=reference_id)
+    _call(variant, destination, "transfer_incoming", delta=quantity, user_id=user_id,
+          source="transfer", reference_id=reference_id)
+
+
+@transaction.atomic
+def cancel_shipped_transfer(variant, source_location, destination, quantity, user_id=None, reference_id=None):
+    """An in-transit transfer was cancelled: give the unreceived `quantity` back to the source's
+    available stock and take it back out of the destination's incoming count."""
+    _call(variant, source_location, "transfer_shipped_cancelled", delta=quantity, user_id=user_id,
+          source="transfer", reference_id=reference_id)
+    _call(variant, destination, "transfer_incoming_cancelled", delta=quantity, user_id=user_id,
+          source="transfer", reference_id=reference_id)
 
 
 @transaction.atomic

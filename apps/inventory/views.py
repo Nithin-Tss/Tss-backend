@@ -26,6 +26,7 @@ from .serializers import (
 
 PENDING, COMPLETED, CANCELLED = "pending", "completed", "cancelled"
 PARTIALLY_RECEIVED = "partially_received"
+IN_TRANSIT = "in_transit"
 LOW_STOCK_THRESHOLD = 5
 
 
@@ -229,6 +230,7 @@ class InventoryItemViewSet(
 class TransferViewSet(StoreScopedViewSet):
     """
     /api/v1/inventory/transfers/                      list, create, retrieve
+    POST /api/v1/inventory/transfers/<id>/ship/       mark a pending transfer in transit
     POST /api/v1/inventory/transfers/<id>/receive/    receive some or all of each item
     POST /api/v1/inventory/transfers/<id>/complete/   receives everything still outstanding
     POST /api/v1/inventory/transfers/<id>/cancel/
@@ -252,27 +254,53 @@ class TransferViewSet(StoreScopedViewSet):
         )
 
     @transaction.atomic
-    def _open(self):
+    def _open(self, allowed=(PENDING, PARTIALLY_RECEIVED, IN_TRANSIT)):
         # Lock the row so two requests at the same moment can't both pass the status check.
         transfer = Transfer.objects.select_for_update().get(pk=self.get_object().pk)
-        if transfer.status not in (PENDING, PARTIALLY_RECEIVED):
+        if transfer.status not in allowed:
             raise ValidationError(f"This transfer is already {transfer.status}.")
         return transfer
+
+    @action(detail=True, methods=["post"])
+    def ship(self, request, pk=None):
+        """Mark a pending transfer as in transit: take stock from the source now, track it as
+        incoming at the destination until it's received."""
+        with transaction.atomic():
+            transfer = self._open(allowed=(PENDING,))
+            items = list(transfer.items.select_for_update().select_related("variant__product"))
+            services.lock_stock(request.store.pk, [item.variant_id for item in items])
+            for item in items:
+                services.ship_transfer(
+                    item.variant, transfer.source_location, transfer.destination_location, item.quantity,
+                    user_id=request.user.pk, reference_id=transfer.pk,
+                )
+            transfer.status = IN_TRANSIT
+            transfer.save(update_fields=["status", "updated_at"])
+        return Response(self.get_serializer(transfer).data)
 
     @action(detail=True, methods=["post"])
     def complete(self, request, pk=None):
         """Receive whatever is still outstanding on every item, in one go."""
         with transaction.atomic():
             transfer = self._open()
+            shipped = transfer.status == IN_TRANSIT
             items = list(transfer.items.select_for_update().select_related("variant__product"))
             services.lock_stock(request.store.pk, [item.variant_id for item in items])
             for item in items:
                 outstanding = item.quantity - item.received_quantity
                 if outstanding > 0:
-                    services.move(
-                        item.variant, transfer.source_location, transfer.destination_location, outstanding,
-                        user_id=request.user.pk, reference_id=transfer.pk,
-                    )
+                    if shipped:
+                        # Already taken from the source when shipped: only the destination's
+                        # incoming moves to its available/on hand now.
+                        services.receive(
+                            item.variant, transfer.destination_location, outstanding,
+                            source="transfer", user_id=request.user.pk, reference_id=transfer.pk,
+                        )
+                    else:
+                        services.move(
+                            item.variant, transfer.source_location, transfer.destination_location, outstanding,
+                            user_id=request.user.pk, reference_id=transfer.pk,
+                        )
                 if item.received_quantity != item.quantity:
                     item.received_quantity = item.quantity
                     item.save(update_fields=["received_quantity"])
@@ -282,10 +310,23 @@ class TransferViewSet(StoreScopedViewSet):
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
-        """Cancel what's left. Stock already received by a prior receive/complete call is not reversed."""
-        transfer = self._open()
-        transfer.status = CANCELLED
-        transfer.save(update_fields=["status", "updated_at"])
+        """Cancel what's left. Stock already received by a prior receive/complete call is not reversed.
+        If the transfer was in transit, whatever never arrived returns to the source and is cleared
+        from the destination's incoming."""
+        with transaction.atomic():
+            transfer = self._open()
+            if transfer.status == IN_TRANSIT:
+                items = list(transfer.items.select_for_update().select_related("variant__product"))
+                services.lock_stock(request.store.pk, [item.variant_id for item in items])
+                for item in items:
+                    outstanding = item.quantity - item.received_quantity
+                    if outstanding > 0:
+                        services.cancel_shipped_transfer(
+                            item.variant, transfer.source_location, transfer.destination_location, outstanding,
+                            user_id=request.user.pk, reference_id=transfer.pk,
+                        )
+            transfer.status = CANCELLED
+            transfer.save(update_fields=["status", "updated_at"])
         return Response(self.get_serializer(transfer).data)
 
     @action(detail=True, methods=["post"])
@@ -293,6 +334,7 @@ class TransferViewSet(StoreScopedViewSet):
         """Receive a chosen quantity of some or all items. body: {"items": [{"item": id, "quantity": n}, ...]}"""
         with transaction.atomic():
             transfer = self._open()
+            shipped = transfer.status == IN_TRANSIT
             lines = request.data.get("items") or []
             if not lines:
                 raise ValidationError("Add at least one item to receive.")
@@ -319,17 +361,23 @@ class TransferViewSet(StoreScopedViewSet):
 
             services.lock_stock(request.store.pk, [item.variant_id for item, _ in to_receive])
             for item, quantity in to_receive:
-                services.move(
-                    item.variant, transfer.source_location, transfer.destination_location, quantity,
-                    user_id=request.user.pk, reference_id=transfer.pk,
-                )
+                if shipped:
+                    services.receive(
+                        item.variant, transfer.destination_location, quantity,
+                        source="transfer", user_id=request.user.pk, reference_id=transfer.pk,
+                    )
+                else:
+                    services.move(
+                        item.variant, transfer.source_location, transfer.destination_location, quantity,
+                        user_id=request.user.pk, reference_id=transfer.pk,
+                    )
                 item.received_quantity += quantity
                 item.save(update_fields=["received_quantity"])
 
             transfer.status = (
                 COMPLETED
                 if all(i.received_quantity == i.quantity for i in items_by_id.values())
-                else PARTIALLY_RECEIVED
+                else (IN_TRANSIT if shipped else PARTIALLY_RECEIVED)
             )
             transfer.save(update_fields=["status", "updated_at"])
         return Response(self.get_serializer(transfer).data)
