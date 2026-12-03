@@ -27,6 +27,7 @@ STAFF = "staff"
 PENDING = "pending"
 ACCEPTED = "accepted"
 REVOKED = "revoked"
+EXPIRED = "expired"
 INVITATION_DAYS = 14
 
 
@@ -280,8 +281,13 @@ def add_member(store, caller, email, role_ids, make_owner=False):
     user = get_user_model().objects.filter(email__iexact=email).first()
 
     if user is None:
-        if Invitation.objects.filter(store=store, email__iexact=email, status=PENDING).exists():
-            raise ValidationError({"email": "This person has already been invited."})
+        cutoff = timezone.now() - timedelta(days=INVITATION_DAYS)
+        existing = Invitation.objects.filter(store=store, email__iexact=email, status=PENDING).first()
+        if existing is not None:
+            if existing.created_at >= cutoff:
+                raise ValidationError({"email": "This person has already been invited."})
+            existing.status = EXPIRED
+            existing.save(update_fields=["status"])
         invitation = Invitation.objects.create(
             store=store, email=email.lower(), role_ids=[str(r.role_id) for r in roles],
             is_owner=make_owner, invited_by=caller.user,
@@ -388,9 +394,14 @@ def accept_invitations(user):
     accepted = []
 
     for invitation in Invitation.objects.filter(
-        email__iexact=user.email, status=PENDING, created_at__gte=cutoff,
+        email__iexact=user.email, status=PENDING,
     ).select_related("store", "invited_by"):
         with transaction.atomic():
+            if invitation.created_at < cutoff:
+                invitation.status = EXPIRED
+                invitation.save(update_fields=["status"])
+                continue
+
             inviter = None
             if invitation.invited_by_id:
                 inviter = StoreMembership.objects.filter(
