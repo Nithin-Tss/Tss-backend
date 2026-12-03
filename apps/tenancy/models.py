@@ -428,7 +428,7 @@ class Invitation(models.Model):
         settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL,
         db_column="invited_by_id", related_name="+",
     )
-    status = models.CharField(max_length=20, default="pending")  # pending / accepted / revoked
+    status = models.CharField(max_length=20, default="pending")  # pending / accepted / revoked / expired
     created_at = models.DateTimeField(auto_now_add=True)
     accepted_at = models.DateTimeField(null=True, blank=True)
 

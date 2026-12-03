@@ -1,6 +1,7 @@
 """The agent loop: model <-> tools until the model answers in plain text (or a cap is hit)."""
 import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -77,6 +78,7 @@ def run(ctx, history, message, profile=PAGE_BUILDER):
     failures = calls_made = 0
     reply = None
     force_first_tool = profile.require_tool_first and not history
+    started = time.monotonic()
 
     for iteration in range(1, MAX_ITERATIONS + 1):
         tool_choice = "required" if (iteration == 1 and force_first_tool) else None
@@ -113,7 +115,7 @@ def run(ctx, history, message, profile=PAGE_BUILDER):
         reply = "That took more steps than I'm allowed to take at once. Ask me to continue and I'll pick up from here."
 
     logger.info(
-        "ai_assistant: profile=%s model=%s iterations=%d tool_calls=%d failures=%d changes=%d",
-        profile.name, model, iteration, calls_made, failures, len(ctx.changes),
+        "ai_assistant: profile=%s model=%s iterations=%d tool_calls=%d failures=%d changes=%d elapsed_ms=%d",
+        profile.name, model, iteration, calls_made, failures, len(ctx.changes), (time.monotonic() - started) * 1000,
     )
     return reply or profile.fallback(ctx.changes)

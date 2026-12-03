@@ -148,6 +148,46 @@ class DeliveryTest(WebhookTestBase):
         self.assertEqual((delivery.status, delivery.attempts, delivery.next_attempt_at), (FAILED, services.MAX_ATTEMPTS, None))
         self.assertEqual(WebhookEndpoint.objects.get(pk=endpoint["id"]).consecutive_failures, 1)
 
+    def test_failed_delivery_is_retried_and_succeeds_with_valid_signature(self):
+        created = self.endpoint(["order.created"])
+        order = self.place_order()
+
+        # Step 2: the delivery log shows the order.created event right after it's queued.
+        logged = self.ok("get", "/api/v1/webhooks/deliveries/")
+        self.assertEqual(len(logged), 1)
+        self.assertEqual(logged[0]["event_type"], "order.created")
+        self.assertEqual(logged[0]["status"], "pending")
+
+        # Step 1/3: the receiver answers 500 once, so the first attempt fails and backs off.
+        with mock.patch.object(services, "post", return_value=500):
+            services.deliver_due()
+        delivery = self.deliveries().get()
+        self.assertEqual((delivery.status, delivery.attempts, delivery.last_status_code), (PENDING, 1, 500))
+        self.assertGreater(delivery.next_attempt_at, timezone.now())
+        self.assertEqual(services.deliver_due(), 0)  # retry not due yet
+
+        # Allow the backoff to elapse, then let the retry succeed.
+        sent = {}
+
+        def fake_post(url, body, headers):
+            sent.update(url=url, body=body, headers=headers)
+            return 200
+
+        WebhookDelivery.objects.update(next_attempt_at=timezone.now() - timedelta(seconds=1))
+        with mock.patch.object(services, "post", fake_post):
+            self.assertEqual(services.deliver_due(), 1)
+
+        delivery.refresh_from_db()
+        self.assertEqual((delivery.status, delivery.attempts, delivery.last_status_code), (SUCCEEDED, 2, 200))
+
+        # The delivery log reflects the final, successful state.
+        logged = self.ok("get", f"/api/v1/webhooks/deliveries/{delivery.id}/")
+        self.assertEqual((logged["status"], logged["attempts"]), ("succeeded", 2))
+
+        # Step 4: the signature on the (successful) send verifies against the endpoint's secret.
+        self.assertTrue(services.verify_signature(created["secret"], sent["headers"]["X-TSS-Signature"], sent["body"]))
+        self.assertEqual(json.loads(sent["body"])["data"]["object"]["order_number"], order["order_number"])
+
     def test_network_error_is_a_failed_attempt(self):
         self.endpoint(["order.created"])
         self.place_order()

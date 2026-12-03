@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import re
+import time
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -102,6 +103,7 @@ class RagSearch(lexical_search.SearchBackend):
     # -- the richer interface the help tools use
     def search_passages(self, query, limit=lexical_search.DEFAULT_LIMIT):
         """Up to `limit` articles, best first, each as its best passages: [Passage]."""
+        started = time.monotonic()
         lexical = self.engine.search(query, limit=limit * 2)
         vectors = self._semantic(query)          # [(similarity, HelpChunk)] best first, may be empty
 
@@ -116,7 +118,12 @@ class RagSearch(lexical_search.SearchBackend):
         ranked = sorted(articles, key=lambda pk: (-scores[pk], articles[pk].title))[:limit]
 
         passages = self._passages(ranked, articles, vectors, query)
-        return self._rerank(query, passages, limit)
+        result = self._rerank(query, passages, limit)
+        logger.info(
+            "help rag: search_passages candidates=%d results=%d elapsed_ms=%d",
+            len(passages), len(result), (time.monotonic() - started) * 1000,
+        )
+        return result
 
     def _semantic(self, query):
         if not getattr(settings, "HELP_RAG_ENABLED", True):
