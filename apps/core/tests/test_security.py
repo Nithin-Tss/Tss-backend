@@ -31,10 +31,12 @@ from rest_framework.test import APIClient, APITestCase
 
 from django.utils import timezone
 
+from apps.audit.models import AuditLog
 from apps.catalog.models import Catalogue, Category, Collection, Product, ProductVariant
 from apps.commerce.models import Cart, Checkout
 from apps.commerce.tests import CommerceTestBase
 from apps.core.viewsets import StoreScopedGenericViewSet
+from apps.helpdesk.models import TicketMessage
 from apps.media.models import MediaAsset
 from apps.customers.models import Customer, CustomerAddress
 from apps.delivery.models import DeliveryGateway, Shipment
@@ -42,6 +44,7 @@ from apps.discounts.models import Discount
 from apps.fulfillment.models import Fulfillment
 from apps.gift_cards.models import GiftCard, GiftCardCurrencySetting
 from apps.gift_cards.services import generate_code
+from apps.themes.models import BlogPost, Menu, StorePage, UrlRedirect
 
 
 def stored_code(store):
@@ -57,7 +60,7 @@ from apps.platform_admin import platform_views
 from apps.platform_admin.models import ApiKey
 from apps.purchasing.models import PurchaseOrder
 from apps.tenancy.models import ShippingRate, ShippingZone, Store, TaxRate
-from apps.webhooks.models import WebhookDelivery, WebhookEndpoint
+from apps.webhooks.models import FAILED, WebhookDelivery, WebhookEndpoint
 from apps.wishlist.models import Wishlist, WishlistItem
 from apps.metafields.models import Metafield, MetafieldDefinition, Metaobject, MetaobjectDefinition
 
@@ -633,6 +636,217 @@ class CrossStoreRecordTest(StoreClientMixin, APITestCase):
             self.assertEqual(self.ok("get", f"/api/v1/orders/{records[Order].pk}/")["id"], str(records[Order].pk))
             listed = {p["id"] for p in self.ok("get", "/api/v1/catalog/products/")}
             self.assertEqual(listed, {str(records[Product].pk)})  # still one store at a time
+
+
+class CrossStoreAPIViewTest(StoreClientMixin, APITestCase):
+    """
+    PND-013 step 2: hand-written APIViews that CrossStoreRecordTest / RouteAuditTest never reach, because
+    those two only walk StoreScopedGenericViewSet subclasses and their plain detail routes. Covered here:
+    audit logs, theme content (posts/pages/menus/redirects) and the pages bulk action, support tickets,
+    catalog's bulk/bulk-status/bulk-delete actions, and the webhook delivery retry action. A Store A member
+    is signed in for every test; nothing of Store B's may be listed, read, changed or deleted through them.
+    """
+
+    def setUp(self):
+        self.token_a, store_a = self.sign_up("crossview-a@example.com", "Cross View Store A")
+        self.store_a = Store.objects.get(pk=store_a["storeId"])
+        self.token_b, store_b = self.sign_up("crossview-b@example.com", "Cross View Store B")
+        self.store_b = Store.objects.get(pk=store_b["storeId"])
+
+        self.log_a = AuditLog.objects.create(
+            store=self.store_a, actor_email="crossview-a@example.com", action="products.update",
+            resource="products", object_id="a-object", object_repr="Store A record", method="PATCH",
+            path="/api/v1/catalog/products/a-object/", status_code=200,
+        )
+        self.log_b = AuditLog.objects.create(
+            store=self.store_b, actor_email="crossview-b@example.com", action="products.update",
+            resource="products", object_id="b-object", object_repr="Store B record", method="PATCH",
+            path="/api/v1/catalog/products/b-object/", status_code=200,
+        )
+
+        self.post_a = BlogPost.objects.create(store=self.store_a, title="A Post", handle="a-post")
+        self.post_b = BlogPost.objects.create(store=self.store_b, title="B Post", handle="b-post")
+
+        self.page_a = StorePage.objects.create(store=self.store_a, title="A Page", handle="a-page")
+        self.page_b = StorePage.objects.create(store=self.store_b, title="B Page", handle="b-page")
+
+        self.menu_a = Menu.objects.create(store=self.store_a, name="A Menu", handle="a-menu")
+        self.menu_b = Menu.objects.create(store=self.store_b, name="B Menu", handle="b-menu")
+
+        self.redirect_a = UrlRedirect.objects.create(store=self.store_a, path="/old-a", target="/new-a")
+        self.redirect_b = UrlRedirect.objects.create(store=self.store_b, path="/old-b", target="/new-b")
+
+        self.endpoint_a = WebhookEndpoint.objects.create(store=self.store_a, url="https://example.com/hook-a", events=["*"])
+        self.delivery_a = WebhookDelivery.objects.create(
+            endpoint=self.endpoint_a, event_type="ping", payload={}, status=FAILED,
+        )
+        self.endpoint_b = WebhookEndpoint.objects.create(store=self.store_b, url="https://example.com/hook-b", events=["*"])
+        self.delivery_b = WebhookDelivery.objects.create(
+            endpoint=self.endpoint_b, event_type="ping", payload={}, status=FAILED,
+        )
+
+        self.use(self.token_a, store_a["storeId"])
+        self.product_a = self.ok(
+            "post", "/api/v1/catalog/products/", {"title": "A Product", "sku": "SKU-CROSS-A", "price": "10"},
+            expect=201,
+        )
+        self.ticket_a = self.ok(
+            "post", "/api/v1/support/tickets/",
+            {"subject": "A issue", "message": "This is store A's support ticket message."},
+            expect=201,
+        )
+
+        self.use(self.token_b, store_b["storeId"])
+        self.product_b = self.ok(
+            "post", "/api/v1/catalog/products/",
+            {"title": "B Product", "sku": "SKU-CROSS-B", "price": "10", "status": "active"},
+            expect=201,
+        )
+        self.ticket_b = self.ok(
+            "post", "/api/v1/support/tickets/",
+            {"subject": "B issue", "message": "This is store B's support ticket message."},
+            expect=201,
+        )
+
+        self.use(self.token_a, store_a["storeId"])  # act as store A for every test below
+
+    def test_audit_logs_hide_other_store(self):
+        listed = self.ok("get", "/api/v1/audit/logs/")
+        ids = {row["id"] for row in listed["results"]}
+        self.assertNotIn(str(self.log_b.pk), ids)
+        self.assertIn(str(self.log_a.pk), ids)
+
+        self.ok("get", f"/api/v1/audit/logs/{self.log_b.pk}/", expect=404)
+        self.ok("get", f"/api/v1/audit/logs/{self.log_a.pk}/")
+
+    def test_theme_blog_posts_hide_other_store(self):
+        listed = self.ok("get", "/api/v1/themes/posts/")
+        ids = {row["id"] for row in listed}
+        self.assertNotIn(str(self.post_b.pk), ids)
+        self.assertIn(str(self.post_a.pk), ids)
+
+        self.ok("get", f"/api/v1/themes/posts/{self.post_b.pk}/", expect=404)
+        self.ok("patch", f"/api/v1/themes/posts/{self.post_b.pk}/", {"title": "Hijacked"}, expect=404)
+        self.ok("delete", f"/api/v1/themes/posts/{self.post_b.pk}/", expect=404)
+
+        self.post_b.refresh_from_db()
+        self.assertEqual(self.post_b.title, "B Post")
+
+    def test_theme_pages_hide_other_store(self):
+        listed = self.ok("get", "/api/v1/themes/pages/")
+        ids = {row["id"] for row in listed}
+        self.assertNotIn(str(self.page_b.pk), ids)
+        self.assertIn(str(self.page_a.pk), ids)
+
+        self.ok("get", f"/api/v1/themes/pages/{self.page_b.pk}/", expect=404)
+        self.ok("patch", f"/api/v1/themes/pages/{self.page_b.pk}/", {"title": "Hijacked"}, expect=404)
+        self.ok("delete", f"/api/v1/themes/pages/{self.page_b.pk}/", expect=404)
+
+        self.page_b.refresh_from_db()
+        self.assertEqual(self.page_b.title, "B Page")
+
+    def test_theme_pages_bulk_protects_other_store(self):
+        before_status_b = self.page_b.status
+
+        result = self.ok(
+            "post", "/api/v1/themes/pages/bulk/",
+            {"ids": [str(self.page_a.pk), str(self.page_b.pk)], "action": "hidden"},
+        )
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["skipped"], 1)
+
+        self.page_a.refresh_from_db()
+        self.page_b.refresh_from_db()
+        self.assertEqual(self.page_a.status, "hidden")
+        self.assertEqual(self.page_b.status, before_status_b)
+
+        # Store B's id alone: nothing matches this store, so nothing happens.
+        result = self.ok("post", "/api/v1/themes/pages/bulk/", {"ids": [str(self.page_b.pk)], "action": "delete"})
+        self.assertEqual(result["count"], 0)
+        self.assertEqual(result["skipped"], 1)
+        self.assertTrue(StorePage.objects.filter(pk=self.page_b.pk).exists())
+
+    def test_theme_menus_hide_other_store(self):
+        listed = self.ok("get", "/api/v1/themes/menus/")
+        ids = {row["id"] for row in listed}
+        self.assertNotIn(str(self.menu_b.pk), ids)
+        self.assertIn(str(self.menu_a.pk), ids)
+
+        self.ok("get", f"/api/v1/themes/menus/{self.menu_b.pk}/", expect=404)
+        self.ok("put", f"/api/v1/themes/menus/{self.menu_b.pk}/", {"name": "Hijacked"}, expect=404)
+        self.ok("patch", f"/api/v1/themes/menus/{self.menu_b.pk}/", {"name": "Hijacked"}, expect=404)
+        self.ok("delete", f"/api/v1/themes/menus/{self.menu_b.pk}/", expect=404)
+
+        self.menu_b.refresh_from_db()
+        self.assertEqual(self.menu_b.name, "B Menu")
+
+    def test_theme_redirects_hide_other_store(self):
+        listed = self.ok("get", "/api/v1/themes/redirects/")
+        ids = {row["id"] for row in listed}
+        self.assertNotIn(str(self.redirect_b.pk), ids)
+        self.assertIn(str(self.redirect_a.pk), ids)
+
+        self.ok("get", f"/api/v1/themes/redirects/{self.redirect_b.pk}/", expect=404)
+        self.ok("patch", f"/api/v1/themes/redirects/{self.redirect_b.pk}/", {"target": "/hijacked"}, expect=404)
+        self.ok("delete", f"/api/v1/themes/redirects/{self.redirect_b.pk}/", expect=404)
+
+        self.redirect_b.refresh_from_db()
+        self.assertEqual(self.redirect_b.target, "/new-b")
+
+    def test_support_tickets_hide_other_store(self):
+        listed = self.ok("get", "/api/v1/support/tickets/")
+        ids = {row["id"] for row in listed["results"]}
+        self.assertNotIn(self.ticket_b["id"], ids)
+        self.assertIn(self.ticket_a["id"], ids)
+
+        self.ok("get", f"/api/v1/support/tickets/{self.ticket_b['id']}/", expect=404)
+        self.ok(
+            "post", f"/api/v1/support/tickets/{self.ticket_b['id']}/messages/",
+            {"message": "Trying to reply to someone else's ticket."}, expect=404,
+        )
+
+        # Still only the one message store B's own setup created - the rejected reply added nothing.
+        self.assertEqual(TicketMessage.objects.filter(ticket_id=self.ticket_b["id"]).count(), 1)
+
+    def test_catalog_bulk_actions_protect_other_store(self):
+        counts_before = (Product.objects.filter(pk=self.product_b["id"]).count(),)
+
+        result = self.ok(
+            "post", "/api/v1/catalog/products/bulk-status/",
+            {"ids": [self.product_a["id"], self.product_b["id"]], "status": "draft"},
+        )
+        self.assertEqual(result["updated"], 1)  # only store A's own product
+
+        result = self.ok(
+            "post", "/api/v1/catalog/products/bulk-delete/",
+            {"ids": [self.product_b["id"]]},
+        )
+        self.assertEqual(result["deleted"], 0)
+        self.assertEqual(Product.objects.filter(pk=self.product_b["id"]).count(), counts_before[0])
+
+        product_b = Product.objects.get(pk=self.product_b["id"])
+        self.assertEqual(product_b.status, "active")  # untouched by the bulk-status call above
+
+        result = self.ok(
+            "post", "/api/v1/catalog/products/bulk-delete/",
+            {"ids": [self.product_a["id"], self.product_b["id"]]},
+        )
+        self.assertEqual(result["deleted"], 1)  # store A's own product only
+        self.assertTrue(Product.objects.filter(pk=self.product_b["id"]).exists())
+
+    def test_webhook_delivery_retry_protects_other_store(self):
+        delivery_b_before = self.delivery_b.status
+
+        listed = self.ok("get", "/api/v1/webhooks/deliveries/")
+        ids = {row["id"] for row in listed}
+        self.assertNotIn(str(self.delivery_b.pk), ids)
+        self.assertIn(str(self.delivery_a.pk), ids)
+
+        self.ok("get", f"/api/v1/webhooks/deliveries/{self.delivery_b.pk}/", expect=404)
+        self.ok("post", f"/api/v1/webhooks/deliveries/{self.delivery_b.pk}/retry/", expect=404)
+
+        self.delivery_b.refresh_from_db()
+        self.assertEqual(self.delivery_b.status, delivery_b_before)
 
 
 # ========================================================================= route audit
