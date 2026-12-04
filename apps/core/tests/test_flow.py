@@ -38,6 +38,17 @@ class StoreClientMixin:
         rows = self.ok("get", f"/api/v1/inventory/items/?variant={variant}")
         return {k: sum(row[k] for row in rows) for k in ("available", "committed", "on_hand")}
 
+    def install_app(self, key, store_id=None):
+        """Turns an app on for a store, as Admin > Apps would (see platform_admin.views.AppInstallView) -
+        creates the FeatureFlag row directly since data migrations don't run under config.test_settings."""
+        from apps.platform_admin.models import FeatureFlag, FeatureFlagOverride
+
+        store_id = store_id or self.store["storeId"]
+        flag, _ = FeatureFlag.objects.get_or_create(
+            key=key, defaults={"name": key.title(), "description": "", "enabled": False, "rollout_percent": 0},
+        )
+        FeatureFlagOverride.objects.update_or_create(flag=flag, store_id=store_id, defaults={"enabled": True})
+
 
 class OrderJourneyTest(StoreClientMixin, APITestCase):
     def test_full_journey(self):
@@ -161,6 +172,7 @@ class OrderJourneyTest(StoreClientMixin, APITestCase):
         self.assertEqual(card["current_balance"], "500.00")
 
         # wishlist
+        self.install_app("wishlist", store["storeId"])
         wishlist = self.ok("post", "/api/v1/wishlists/", {"customer": customer["id"], "name": "Birthday"}, expect=201)
         self.ok("post", "/api/v1/wishlists/items/", {"wishlist": wishlist["id"], "product": product["id"]}, expect=201)
         self.assertEqual(len(self.ok("get", f"/api/v1/wishlists/{wishlist['id']}/")["items"]), 1)
@@ -180,6 +192,7 @@ class StoreIsolationTest(StoreClientMixin, APITestCase):
         location_a = self.ok("post", "/api/v1/inventory/locations/", {"name": "A warehouse"}, expect=201)
 
         token_b, store_b = self.sign_up("b@example.com", "Store B")
+        self.install_app("wishlist", store_b["storeId"])
 
         # B can't list or read A's records
         # (store B has no customers yet; nobody from store A is visible)

@@ -23,18 +23,6 @@ from . import section_sync as sync
 from .services import get_store_theme
 
 
-def _install_wishlist(store_id):
-    """Turns the "wishlist" app on for one store, as Admin > Apps would (see AppInstallView) - these
-    tests predate the app-install gate and exercise what it shows once a store has installed it."""
-    from apps.platform_admin.models import FeatureFlag, FeatureFlagOverride
-
-    flag, _ = FeatureFlag.objects.get_or_create(
-        key="wishlist",
-        defaults={"name": "Wishlist", "description": "", "enabled": False, "rollout_percent": 0},
-    )
-    FeatureFlagOverride.objects.update_or_create(flag=flag, store_id=store_id, defaults={"enabled": True})
-
-
 # The starter header's loop over the wishlist and cart icons, in block order
 HEADER_ICONS_LOOP = """    {%- assign has_actions = false -%}
     {%- if s.show_search != false or s.show_account != false or wishlist_blocks.size > 0 or cart_blocks.size > 0 -%}{%- assign has_actions = true -%}{%- endif -%}
@@ -1099,6 +1087,10 @@ class HeaderSyncTest(SyncedSectionMixin, APITestCase):
     NAME = "header"
     EMAIL = "header@example.com"
     timings = {"sidebar -> code + preview": [], "code save -> blocks + preview": []}
+
+    def setUp(self):
+        super().setUp()
+        self.install_app("wishlist")
 
     def links(self, *pairs):
         return [{"type": "link", "settings": {"label": label, "url": url}} for label, url in pairs]
@@ -3524,7 +3516,7 @@ class HeaderSearchBlockPatchTest(StoreClientMixin, APITestCase):
 class StorefrontWishlistTest(StoreClientMixin, APITestCase):
     def setUp(self):
         self.token, self.store = self.sign_up("wishlist@example.com", "Wishlist Store")
-        _install_wishlist(self.store["storeId"])
+        self.install_app("wishlist")
         location = self.ok("post", "/api/v1/inventory/locations/", {"name": "Main"}, expect=201)["id"]
         self.product = self.ok("post", "/api/v1/catalog/products/", {  # in stock: the card shows Add to cart, not Sold out
             "title": "Blue mug", "sku": "SKU-MUG", "status": "active", "price": "12.50",
@@ -3720,8 +3712,9 @@ class StorefrontWishlistTest(StoreClientMixin, APITestCase):
         self.assertEqual(self.client.post(url, {"action": "remove", "product_id": other["id"]}).status_code, 302)
 
     def make_store(self, email, name, quantity=None):
-        """A second store: its own admin, its own products. Returns (slug, product)."""
+        """A second store: its own admin, its own products, wishlist installed too. Returns (slug, product)."""
         token, store = self.sign_up(email, name)
+        self.install_app("wishlist", store["storeId"])
         location = self.ok("post", "/api/v1/inventory/locations/", {"name": "Main"}, expect=201)
         body = {"title": f"{name} mug", "sku": f"SKU-{name[:3].upper()}", "status": "active", "price": "5"}
         if quantity is not None:
@@ -3944,6 +3937,47 @@ class StorefrontWishlistTest(StoreClientMixin, APITestCase):
         self.assertIn("Blue mug", self.client.get(f"{self.base}/wishlist/").content.decode())
 
 
+class StorefrontWishlistNotInstalledTest(StoreClientMixin, APITestCase):
+    """A store that has never installed the "wishlist" app (the default for every new store): no storefront
+    page, no API, no heart anywhere - even if the owner switches the card/product-page heart setting on."""
+
+    def setUp(self):
+        self.token, self.store = self.sign_up("nowishlist@example.com", "No Wishlist Store")
+        self.product = self.ok("post", "/api/v1/catalog/products/", {
+            "title": "Clay mug", "sku": "SKU-MUG", "status": "active", "price": "12",
+        }, expect=201)
+        self.base = f"/s/{self.store['storeSlug']}"
+        self.api_base = f"/api/v1/storefront/{self.store['storeSlug']}"
+
+    def test_wishlist_page_is_not_found(self):
+        self.assertEqual(self.client.get(f"{self.base}/wishlist/").status_code, 404)
+
+    def test_wishlist_item_api_is_not_found(self):
+        response = self.client.post(f"{self.api_base}/wishlist/items/", {
+            "action": "add", "product_id": self.product["id"],
+        })
+        self.assertEqual(response.status_code, 404)
+
+    def test_no_heart_anywhere_even_with_the_theme_setting_switched_on(self):
+        data = self.ok("get", "/api/v1/themes/settings/")
+        for page in ("index", "collection", "product"):
+            sections = data["templates"][page]["sections"]
+            for section in sections.values():
+                if section["type"] in ("product-grid", "product-carousel", "main-collection"):
+                    card_part(section, "card_wishlist")["hidden"] = False
+                if section["type"] == "main-product" and not any(b["type"] == "wishlist_heart" for b in section["blocks"]):
+                    section["blocks"].append({"type": "wishlist_heart", "settings": {}})
+            self.ok("patch", "/api/v1/themes/settings/", {"templates": {page: {
+                "order": data["templates"][page]["order"], "sections": sections}}})
+
+        collection_html = self.client.get(f"{self.base}/collections/all").content.decode()
+        self.assertNotIn('class="product-card__wishlist-form"', collection_html)
+        product_html = self.client.get(f"{self.base}/products/{self.product['id']}").content.decode()
+        self.assertNotIn('class="product__wishlist-form"', product_html)
+        home_html = self.client.get(f"{self.base}/").content.decode()
+        self.assertNotIn('class="site-header__wishlist"', home_html)
+
+
 class WishlistHeartBlockTest(StoreClientMixin, APITestCase):
     """The product page's "Wishlist heart" block, in the customizer (blocks) and in Edit code (templates/product.json)."""
 
@@ -3951,7 +3985,7 @@ class WishlistHeartBlockTest(StoreClientMixin, APITestCase):
 
     def setUp(self):
         self.token, self.store = self.sign_up("heartblock@example.com", "Heart Store")
-        _install_wishlist(self.store["storeId"])
+        self.install_app("wishlist")
         self.product = self.ok("post", "/api/v1/catalog/products/", {
             "title": "Clay mug", "sku": "SKU-MUG", "status": "active", "price": "12",
         }, expect=201)
@@ -4164,7 +4198,7 @@ class WishlistUpgradeTest(StoreClientMixin, APITestCase):
         from apps.tenancy.models import Store
 
         self.token, self.store = self.sign_up("wishupgrade@example.com", "Upgrade Store")
-        _install_wishlist(self.store["storeId"])
+        self.install_app("wishlist")
         self.product = self.ok("post", "/api/v1/catalog/products/", {
             "title": "Clay mug", "sku": "SKU-MUG", "status": "active", "price": "12",
         }, expect=201)
@@ -4546,6 +4580,7 @@ class ProductGridSyncTest(StoreClientMixin, APITestCase):
 
     def setUp(self):
         self.token, self.store = self.sign_up("grid@example.com", "Grid Store")
+        self.install_app("wishlist")
         self.ok("post", "/api/v1/catalog/products/", {
             "title": "Clay mug", "sku": "SKU-MUG", "status": "active", "price": "12", "vendor": "Potter",
         }, expect=201)
@@ -5631,7 +5666,7 @@ class StorefrontCustomerAuthAndAccountTest(StoreClientMixin, APITestCase):
 
     def setUp(self):
         self.token, self.store = self.sign_up("owner-auth@example.com", "Auth Store")
-        _install_wishlist(self.store["storeId"])
+        self.install_app("wishlist")
         self.slug = self.store["storeSlug"]
         self.base = f"/s/{self.slug}"
         self.api_base = f"/api/v1/storefront/{self.slug}"
@@ -8522,6 +8557,7 @@ class HeaderShopNowNavigationTest(StoreClientMixin, APITestCase):
 
     def setUp(self):
         self.token, self.store = self.sign_up("shopnow-nav@example.com", "ShopNow Nav Store")
+        self.install_app("wishlist")
         self.slug = self.store["storeSlug"]
 
     # ---------------------------------------------------------------- helpers

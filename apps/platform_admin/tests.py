@@ -14,6 +14,7 @@ from apps.audit.models import AuditLog
 from apps.core.tests.test_rbac import RbacTestBase
 from apps.platform_admin import flags
 from apps.platform_admin.models import ApiKey, FeatureFlag
+from apps.wishlist.models import Wishlist, WishlistItem
 
 User = get_user_model()
 
@@ -295,6 +296,72 @@ class FeatureFlagTest(Base):
     def test_every_member_can_read_flags_even_without_roles(self):
         self.staff("nobody@example.com")
         self.assertIn("api_keys", self.ok("get", "/api/v1/feature-flags/")["flags"])
+
+
+class AppsCatalogTest(Base):
+    """The merchant-facing Apps catalog: install/uninstall (settings.manage) and the Wishlist stats endpoint."""
+
+    def setUp(self):
+        super().setUp()
+        # The real "wishlist" FeatureFlag row comes from a data migration, which config.test_settings
+        # turns off (MIGRATION_MODULES = None); create it here exactly as that migration would.
+        FeatureFlag.objects.get_or_create(
+            key="wishlist", defaults={"name": "Wishlist", "description": "", "enabled": False, "rollout_percent": 0},
+        )
+
+    def test_catalog_lists_wishlist_as_not_installed_by_default(self):
+        self.as_owner()
+        entry = next(a for a in self.ok("get", "/api/v1/apps/") if a["key"] == "wishlist")
+        self.assertFalse(entry["installed"])
+        self.assertIsNone(entry["installedAt"])
+
+    def test_owner_can_install_and_uninstall(self):
+        self.as_owner()
+        installed = self.ok("post", "/api/v1/apps/wishlist/install/", {})
+        self.assertTrue(installed["installed"])
+        self.assertIsNotNone(installed["installedAt"])
+        self.assertTrue(flags.is_enabled("wishlist", self.store_id))
+
+        uninstalled = self.ok("post", "/api/v1/apps/wishlist/uninstall/", {})
+        self.assertFalse(uninstalled["installed"])
+        self.assertFalse(flags.is_enabled("wishlist", self.store_id))
+
+    def test_staff_without_settings_manage_cannot_install_or_uninstall(self):
+        self.staff("clerk@example.com")  # no roles: no settings.manage
+        self.ok("post", "/api/v1/apps/wishlist/install/", {}, expect=403)
+        self.as_owner()
+        self.ok("post", "/api/v1/apps/wishlist/install/", {})
+        self.staff("clerk2@example.com")
+        self.ok("post", "/api/v1/apps/wishlist/uninstall/", {}, expect=403)
+
+    def test_uninstall_with_delete_data_only_deletes_this_stores_wishlists(self):
+        self.as_owner()
+        self.ok("post", "/api/v1/apps/wishlist/install/", {})
+        product = self.ok("post", "/api/v1/catalog/products/", {
+            "title": "Mug", "sku": "SKU-MINE", "status": "active", "price": "10",
+        }, expect=201)
+        customer = self.ok("post", "/api/v1/customers/", {"first_name": "A", "email": "a@example.com"}, expect=201)
+        mine = Wishlist.objects.create(store_id=self.store_id, customer_id=customer["id"], name="Mine")
+        WishlistItem.objects.create(wishlist=mine, product_id=product["id"])
+
+        other_token, other_store = self.sign_up("other-owner@example.com", "Other Store")
+        other_product = self.ok("post", "/api/v1/catalog/products/", {
+            "title": "Other Mug", "sku": "SKU-OTHER", "status": "active", "price": "10",
+        }, expect=201)
+        other_customer = self.ok("post", "/api/v1/customers/", {"first_name": "B", "email": "b@example.com"}, expect=201)
+        theirs = Wishlist.objects.create(store_id=other_store["storeId"], customer_id=other_customer["id"], name="Theirs")
+        WishlistItem.objects.create(wishlist=theirs, product_id=other_product["id"])
+
+        self.as_owner()
+        self.ok("post", "/api/v1/apps/wishlist/uninstall/", {"delete_data": True})
+        self.assertFalse(Wishlist.objects.filter(pk=mine.pk).exists())
+        self.assertTrue(Wishlist.objects.filter(pk=theirs.pk).exists())
+
+    def test_stats_requires_the_app_to_be_installed(self):
+        self.as_owner()
+        self.ok("get", "/api/v1/apps/wishlist/stats/", expect=403)
+        self.ok("post", "/api/v1/apps/wishlist/install/", {})
+        self.ok("get", "/api/v1/apps/wishlist/stats/")
 
 
 class PlatformAccessTest(Base):
