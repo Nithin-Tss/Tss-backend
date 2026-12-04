@@ -35,6 +35,7 @@ from apps.commerce import tax as tax_rules
 from apps.currency import storefront as fx_storefront
 from apps.customers.models import Customer, CustomerAddress
 from apps.orders.models import Order, OrderItem
+from apps.platform_admin import flags as feature_flags
 
 from .schemas import ALL_PRODUCTS_SETTINGS, CARD_CHILD_BLOCKS, FONTS, TEXT_PRESETS, custom_css_problem, GENERIC_BLOCK_TYPES, SECTIONS, THEME_SETTINGS, base_page, default_template, resolve, sanitize_embed, sanitize_html
 from . import cart as cart_data
@@ -634,6 +635,18 @@ def _card_elements_css(value):
             if name == "price":
                 rules.append(f"body .product-card__tags{{order:{place * 10 + 1}}}")
     return rules
+
+
+def _without_card_element(value, name):
+    """
+    `value` (a theme's "Card elements" setting, e.g. "image,-vendor,title,...,wishlist") with the
+    bare `name` token dropped - an already-hidden "-name" token is left alone (it does nothing either
+    way). Used to hide the wishlist heart here too when the "wishlist" app isn't installed, without
+    touching the store's saved setting: a reinstall shows it exactly where the owner left it.
+    """
+    if not value:
+        return value
+    return ",".join(part for part in value.split(",") if part != name)
 
 
 def _card_css(uid, children):
@@ -3354,7 +3367,7 @@ def _env_key(files, base_url, currency):
     return hashlib.sha256(json.dumps([base_url, currency, snippets]).encode("utf-8")).hexdigest()
 
 
-def _synced_html(store, store_theme, name, section, data, env, env_key, context, editor):
+def _synced_html(store, store_theme, name, section, data, env, env_key, context, editor, wishlist_installed=True):
     raw = (data.get("sections") or {}).get(name)
     if name == "header":
         # Links from Admin > Menus fill the navbar while the header has no menu links of its own
@@ -3377,9 +3390,15 @@ def _synced_html(store, store_theme, name, section, data, env, env_key, context,
         if not has_custom_links and context.get("menu_links"):
             link = [{"type": "link", "settings": {"label": m["label"], "url": m["raw"]}} for m in context["menu_links"]]
             raw = dict(values, blocks=link + unique_blocks)
+    values = raw if raw is not None else section["values"]
+    if name == "header" and not wishlist_installed:
+        # The "wishlist" app: the header's own "Wishlist icon" block stays saved, just hidden while uninstalled
+        kept = [b for b in (values.get("blocks") or []) if not (isinstance(b, dict) and b.get("type") == "wishlist")]
+        if kept != (values.get("blocks") or []):
+            values = dict(values, blocks=kept)
     return sync.render_section(
         name, theme_id=store_theme.theme_id, content=section["content"],
-        values=raw if raw is not None else section["values"], env=env, env_key=env_key,
+        values=values, env=env, env_key=env_key,
         context=context, editor=editor, link=lambda url: _resolve_link(shop_url(store), url),
         menus=menu_resolver(store, shop_url(store)),
     )
@@ -4180,6 +4199,15 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
     if wishlist_page_ids is not None:
         wishlist_ids = list(wishlist_page_ids)  # the wishlist page and its header count / hearts agree
 
+    # The "wishlist" app (see apps/platform_admin/app_catalog.py): not installed, no hearts and no count.
+    # Saved wishlist rows are untouched - they just stop showing until the store installs it again.
+    wishlist_installed = feature_flags.is_enabled("wishlist", store)
+    if not wishlist_installed:
+        wishlist_ids = []
+        # The theme-wide "Card elements" setting can also turn the heart on for every card
+        # (snippets/product-card.liquid's `pc_el contains ',wishlist,'`); drop it here too.
+        settings["product_card_elements"] = _without_card_element(settings.get("product_card_elements"), "wishlist")
+
     cart_count = cart_data.item_count(store, cart_session)
 
     if page == "collection":
@@ -4443,7 +4471,10 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
     synced_html = {}
     env_key = _env_key(files, base_url, settings["currency_symbol"]) if synced else None
     for name, section in synced.items():
-        synced_html[name] = _synced_html(store, store_theme, name, section, data, env, env_key, common, editor)
+        synced_html[name] = _synced_html(
+            store, store_theme, name, section, data, env, env_key, common, editor,
+            wishlist_installed=wishlist_installed,
+        )
         if only_section == name:
             return synced_html[name]
 
@@ -4586,6 +4617,13 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
                         shown = {c["type"]: c["settings"] for c in card_at[1].get("children") or [] if not c.get("hidden")}
                         section["cart_icon"] = shown.get("card_cart_icon")
                         section["wishlist_heart"] = shown.get("card_wishlist")
+
+            # The "wishlist" app: hide the heart wherever this section would show it, however it's drawn
+            # (the plain "Wishlist heart" block, or the "Product card" block's own wishlist part).
+            if not wishlist_installed:
+                section["wishlist_heart"] = None
+                if section.get("card") is not None:
+                    section["card"] = dict(section["card"], wishlist=None, has_wishlist=False)
 
             if _sec_schema.get("uses_products"):
                 ss = section["settings"]

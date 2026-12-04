@@ -3,24 +3,29 @@ Store-facing endpoints:
 
     /api/v1/api-keys/        the store's API keys (api_keys.view / api_keys.manage, feature flag "api_keys")
     /api/v1/feature-flags/   which feature flags are on for this store (any member)
+    /api/v1/apps/            the installable apps catalog (any member to view, settings.manage to install/uninstall)
 """
 import secrets
 
 from django.db import IntegrityError, transaction
+from django.db.models import Count
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.audit import services as audit
+from apps.catalog.models import Product
 from apps.core.permissions import HasStorePermission, IsStoreMember
 from apps.core.viewsets import StoreScopedViewSet
+from apps.wishlist.models import Wishlist, WishlistItem
 
-from . import flags, scopes
+from . import app_catalog, flags, scopes
 from .authentication import KEY_PREFIX, hash_secret
-from .models import ApiKey
+from .models import ApiKey, FeatureFlag, FeatureFlagOverride
 from .permissions import feature_required
 from .serializers import MAX_ACTIVE_KEYS, ApiKeySerializer
 
@@ -112,3 +117,121 @@ class StoreFeatureFlagsView(APIView):
     @extend_schema(responses={200: dict})
     def get(self, request):
         return Response({"flags": flags.flags_for_store(request.store)})
+
+
+def _app_or_404(key):
+    if key not in app_catalog.CATALOG:
+        raise NotFound("App not found.")
+
+
+class AppsListView(APIView):
+    """GET /api/v1/apps/  the installable apps catalog, with install status for the current store (any member)."""
+
+    permission_classes = [IsAuthenticated, IsStoreMember, HasStorePermission]
+    permission_resource = "settings"
+    action_permissions = {"GET": None}
+
+    def get(self, request):
+        return Response(app_catalog.list_for_store(request.store))
+
+
+class AppInstallView(APIView):
+    """POST /api/v1/apps/<key>/install/  turn an app on for this store only (settings.manage)."""
+
+    permission_classes = [IsAuthenticated, IsStoreMember, HasStorePermission]
+    permission_resource = "settings"
+
+    def post(self, request, key):
+        _app_or_404(key)
+        flag = FeatureFlag.objects.filter(key=key).first()
+        if flag is None:
+            raise NotFound("App not found.")
+        FeatureFlagOverride.objects.update_or_create(flag=flag, store=request.store, defaults={"enabled": True})
+        audit.record(
+            "app.installed", request=request, store=request.store, user=request.user,
+            resource="apps", object_id=key, object_repr=app_catalog.CATALOG[key]["name"], status_code=200,
+        )
+        return Response(app_catalog.entry_for_store(key, request.store))
+
+
+class AppUninstallView(APIView):
+    """
+    POST /api/v1/apps/<key>/uninstall/  turn an app off for this store only (settings.manage).
+    By default never deletes the app's own data (e.g. a customer's saved wishlist rows) - only
+    the override. {"delete_data": true} also deletes that data, for apps in
+    app_catalog.DELETABLE_DATA_APPS only; a store's data is never touched for any other store.
+    """
+
+    permission_classes = [IsAuthenticated, IsStoreMember, HasStorePermission]
+    permission_resource = "settings"
+
+    def post(self, request, key):
+        _app_or_404(key)
+        delete_data = bool(request.data.get("delete_data", False))
+        if delete_data and key not in app_catalog.DELETABLE_DATA_APPS:
+            raise ValidationError({"delete_data": f'Deleting data isn\'t supported for "{key}".'})
+
+        flag = FeatureFlag.objects.filter(key=key).first()
+        deleted_wishlists = deleted_items = 0
+        with transaction.atomic():
+            if delete_data and key == "wishlist":
+                deleted_items, _ = WishlistItem.objects.filter(wishlist__store=request.store).delete()
+                deleted_wishlists, _ = Wishlist.objects.filter(store=request.store).delete()
+            if flag is not None:
+                FeatureFlagOverride.objects.filter(flag=flag, store=request.store).delete()
+
+        audit.record(
+            "app.uninstalled", request=request, store=request.store, user=request.user,
+            resource="apps", object_id=key, object_repr=app_catalog.CATALOG[key]["name"], status_code=200,
+            metadata={
+                "delete_data": delete_data,
+                "deleted_wishlists": deleted_wishlists,
+                "deleted_items": deleted_items,
+            },
+        )
+        return Response(app_catalog.entry_for_store(key, request.store))
+
+
+class AppWishlistStatsView(APIView):
+    """
+    GET /api/v1/apps/wishlist/stats/  usage numbers for the Wishlist app, for the current store
+    (any member). Refuses (403) while the app isn't installed for this store. Read-only: never
+    writes, never used to gate the storefront (see apps/themes for that).
+    """
+
+    permission_classes = [IsAuthenticated, IsStoreMember, HasStorePermission, feature_required("wishlist")]
+    permission_resource = "settings"
+    action_permissions = {"GET": None}
+
+    def get(self, request):
+        items = WishlistItem.objects.filter(wishlist__store=request.store)
+        top = (
+            items.values("product_id")
+            .annotate(shoppers=Count("wishlist__customer_id", distinct=True))
+            .order_by("-shoppers", "product_id")[:5]
+        )
+        products = {
+            p.id: p
+            for p in Product.objects.filter(
+                id__in=[row["product_id"] for row in top],
+            ).prefetch_related("images")
+        }
+        top_products = []
+        for row in top:
+            product = products.get(row["product_id"])
+            if product is None:
+                continue
+            image = min(product.images.all(), key=lambda i: i.position, default=None)
+            top_products.append({
+                "productId": str(product.id),
+                "title": product.title,
+                "image": image.url if image else None,
+                "shoppers": row["shoppers"],
+            })
+
+        return Response({
+            "savedItems": items.count(),
+            "shoppersUsingWishlist": items.values("wishlist_id").distinct().count(),
+            "productsSaved": items.values("product_id").distinct().count(),
+            "topProducts": top_products,
+        })

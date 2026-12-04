@@ -44,6 +44,7 @@ from apps.commerce import tax as tax_rules
 from apps.core.origin import _origin_allowed
 from apps.core.permissions import HasStorePermission, IsStoreMember
 from apps.core.tokens import PASSWORD_CLAIM, fingerprint_matches, password_fingerprint
+from apps.platform_admin import flags as feature_flags
 from apps.identity import lockout
 from django.contrib.auth import authenticate, get_user_model
 from apps.customers.models import Customer, CustomerAddress
@@ -2675,6 +2676,8 @@ def storefront_article(store, request, params, handle):
 @_storefront
 def storefront_wishlist(store, request, params):
     del params
+    if not feature_flags.is_enabled("wishlist", store):
+        raise Http404("Wishlist is not installed for this store.")
     # The shopper's cart id (cookie, or the link's ?cart=): the sandboxed page cannot send its session cookie
     cart_session, cart_new = cart_data.session_for_page(store, request)
     if cart_new:
@@ -3326,6 +3329,8 @@ def storefront_checkout_order(request, store_slug, order_id):
 def storefront_wishlist_item(request, store_slug):
     """Update the guest wishlist (kept under the shopper's cart id); these changes do not modify protected customer data."""
     store = get_object_or_404(Store, store_slug=store_slug)
+    if not feature_flags.is_enabled("wishlist", store):
+        raise Http404("Wishlist is not installed for this store.")
     # The storefront page runs in a sandbox: it sends the cart id its heart was given instead of a cookie
     cart_id = cart_data.clean_id(request.POST.get("cart") or request.headers.get("X-Cart-Session", ""))
     ids = cart_data.get_wishlist(store, request, cart_id)
