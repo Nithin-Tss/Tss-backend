@@ -239,6 +239,64 @@ class PaidTotalTests(StoreClientMixin, APITestCase):
             Decimal("0.00"),
         )
 
+class RefundOrderItemStoreScopingTest(StoreClientMixin, APITestCase):
+    """PND-013: a refund's order_item must belong to the caller's own store."""
+
+    def _make_order(self, title, sku, first_name, email):
+        product = self.ok("post", "/api/v1/catalog/products/", {
+            "title": title, "sku": sku, "price": "25",
+        }, expect=201)
+        customer = self.ok("post", "/api/v1/customers/", {
+            "first_name": first_name, "email": email,
+        }, expect=201)
+        order_data = self.ok("post", "/api/v1/orders/", {
+            "customer": customer["id"],
+            "items": [{"product": product["id"], "quantity": 2}],
+        }, expect=201)
+        return Order.objects.get(pk=order_data["id"])
+
+    def setUp(self):
+        self.token_a, store_a = self.sign_up("refund-a@example.com", "Refund Store A")
+        self.store_a = Store.objects.get(pk=store_a["storeId"])
+        self.order_a = self._make_order("Shirt A", "SKU-REFUND-A", "Alex", "alexa@example.com")
+        self.payment_a = record_payment(store=self.store_a, order=self.order_a, amount=Decimal("50.00"))
+
+        self.token_b, store_b = self.sign_up("refund-b@example.com", "Refund Store B")
+        self.store_b = Store.objects.get(pk=store_b["storeId"])
+        self.order_b = self._make_order("Shirt B", "SKU-REFUND-B", "Blair", "blair@example.com")
+
+        self.use(self.token_a, store_a["storeId"])  # act as store A for the test itself
+
+    def test_refund_rejects_another_stores_order_item(self):
+        order_item_b = self.order_b.items.get()
+        transactions_before = PaymentTransaction.objects.filter(payment=self.payment_a).count()
+
+        self.ok(
+            "post", f"/api/v1/payments/{self.payment_a.pk}/refund/",
+            {"order_item": str(order_item_b.pk), "quantity": 1},
+            expect=400,
+        )
+
+        self.assertEqual(PaymentTransaction.objects.filter(payment=self.payment_a).count(), transactions_before)
+        self.payment_a.refresh_from_db()
+        self.assertEqual(self.payment_a.status, "captured")
+
+    def test_refund_accepts_the_same_stores_order_item(self):
+        order_item_a = self.order_a.items.get()
+
+        self.ok(
+            "post", f"/api/v1/payments/{self.payment_a.pk}/refund/",
+            {"order_item": str(order_item_a.pk), "quantity": 1},
+            expect=200,
+        )
+
+        self.assertTrue(
+            PaymentTransaction.objects.filter(
+                payment=self.payment_a, transaction_type="refund", status="success",
+            ).exists()
+        )
+
+
 class ProcessEventRetryTests(TestCase):
     """A broken event is not retried forever; a transient failure is."""
 

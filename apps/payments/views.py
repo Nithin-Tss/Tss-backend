@@ -80,7 +80,7 @@ class PaymentViewSet(
         line instead of a typed amount (see services.refund).
         """
         instance = self.get_object()
-        data = RefundSerializer(data=request.data)
+        data = RefundSerializer(data=request.data, context={"request": request})
         data.is_valid(raise_exception=True)
         v = data.validated_data
         payment = services.refund(

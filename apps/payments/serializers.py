@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
+from apps.core.viewsets import StoreScopedSerializerMixin
 from apps.orders.models import OrderItem
 
 from .models import Payment, PaymentTransaction
@@ -61,7 +62,7 @@ class RecordPaymentSerializer(serializers.Serializer):
     reference = serializers.CharField(max_length=255, required=False, allow_blank=True)
 
 
-class RefundSerializer(serializers.Serializer):
+class RefundSerializer(StoreScopedSerializerMixin, serializers.Serializer):
     # Either give amount, or give order_item + quantity and let the server work the amount out.
     amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"), required=False)
     # Omitted: a gift card payment goes back to its card, anything else to its original method
