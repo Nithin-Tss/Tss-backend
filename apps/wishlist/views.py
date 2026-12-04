@@ -1,4 +1,8 @@
+from rest_framework.permissions import IsAuthenticated
+
+from apps.core.permissions import HasStorePermission, IsStoreMember
 from apps.core.viewsets import StoreScopedViewSet
+from apps.platform_admin.permissions import feature_required
 
 from . import services
 from .models import Wishlist, WishlistItem
@@ -6,8 +10,9 @@ from .serializers import WishlistItemSerializer, WishlistSerializer
 
 
 class WishlistViewSet(StoreScopedViewSet):
-    """/api/v1/wishlists/  ?customer=<id>"""
+    """/api/v1/wishlists/  ?customer=<id>  (refuses while the "wishlist" app isn't installed for the store)"""
 
+    permission_classes = [IsAuthenticated, IsStoreMember, HasStorePermission, feature_required("wishlist")]
     permission_resource = "customers"
     action_permissions = {"DELETE": "customers.manage"}
     queryset = Wishlist.objects.prefetch_related("items__product").order_by("-created_at")
@@ -21,8 +26,9 @@ class WishlistViewSet(StoreScopedViewSet):
 
 
 class WishlistItemViewSet(StoreScopedViewSet):
-    """/api/v1/wishlists/items/  ?wishlist=<id>"""
+    """/api/v1/wishlists/items/  ?wishlist=<id>  (refuses while the "wishlist" app isn't installed for the store)"""
 
+    permission_classes = [IsAuthenticated, IsStoreMember, HasStorePermission, feature_required("wishlist")]
     permission_resource = "customers"
     action_permissions = {"DELETE": "customers.manage"}
     queryset = WishlistItem.objects.select_related("product").order_by("-created_at")

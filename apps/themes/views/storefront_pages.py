@@ -19,6 +19,7 @@ from apps.catalog.models import Collection, Product
 from apps.catalog.services import published_collections, published_products
 from apps.currency import storefront as fx_storefront
 from apps.customers.models import Customer
+from apps.platform_admin import flags as feature_flags
 from apps.tenancy.models import Store
 
 from .. import cart as cart_data, privacy
@@ -363,6 +364,8 @@ def storefront_article(store, request, params, handle):
 @_storefront
 def storefront_wishlist(store, request, params):
     del params
+    if not feature_flags.is_enabled("wishlist", store):
+        raise Http404("Wishlist is not installed for this store.")
     # The shopper's cart id (cookie, or the link's ?cart=): the sandboxed page cannot send its session cookie
     cart_session, cart_new = cart_data.session_for_page(store, request)
     if cart_new:

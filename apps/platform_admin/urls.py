@@ -1,15 +1,26 @@
-"""Mounted at /api/v1/ (see config/api_v1.py): /api-keys/, /feature-flags/ and /platform/..."""
+"""Mounted at /api/v1/ (see config/api_v1.py): /api-keys/, /feature-flags/, /apps/ and /platform/..."""
 from django.urls import path
 from rest_framework.routers import SimpleRouter
 
 from . import platform_views as p
-from .views import ApiKeyViewSet, StoreFeatureFlagsView
+from .views import (
+    AppInstallView,
+    AppsListView,
+    AppUninstallView,
+    AppWishlistStatsView,
+    ApiKeyViewSet,
+    StoreFeatureFlagsView,
+)
 
 router = SimpleRouter()
 router.register("api-keys", ApiKeyViewSet, basename="api-key")
 
 urlpatterns = [
     path("feature-flags/", StoreFeatureFlagsView.as_view(), name="store_feature_flags"),
+    path("apps/", AppsListView.as_view(), name="apps_list"),
+    path("apps/<slug:key>/install/", AppInstallView.as_view(), name="apps_install"),
+    path("apps/<slug:key>/uninstall/", AppUninstallView.as_view(), name="apps_uninstall"),
+    path("apps/wishlist/stats/", AppWishlistStatsView.as_view(), name="apps_wishlist_stats"),
     path("platform/overview/", p.OverviewView.as_view(), name="platform_overview"),
     path("platform/stores/", p.StoreListView.as_view(), name="platform_stores"),
     path("platform/stores/<uuid:store_id>/", p.StoreDetailView.as_view(), name="platform_store"),

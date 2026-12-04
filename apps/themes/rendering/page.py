@@ -35,6 +35,7 @@ from apps.commerce import tax as tax_rules
 from apps.currency import storefront as fx_storefront
 from apps.customers.models import Customer, CustomerAddress
 from apps.orders.models import Order, OrderItem
+from apps.platform_admin import flags as feature_flags
 
 from ..schemas import ALL_PRODUCTS_SETTINGS, CARD_CHILD_BLOCKS, FONTS, TEXT_PRESETS, custom_css_problem, GENERIC_BLOCK_TYPES, SECTIONS, THEME_SETTINGS, base_page, default_template, resolve, sanitize_embed, sanitize_html
 from .. import cart as cart_data
@@ -46,7 +47,7 @@ from ..services import _editing_theme, get_store_theme, starter_files, synced_se
 from .blocks import SECTION_PLACEHOLDER, _CARD_BLOCKS_PATH, _build_card, _error_box, _prepare, _render_blocks, _render_custom, _render_why_sipnow, _with_card_blocks, _wrap_attrs
 from .catalog import DEFAULT_SORT, FEW_LEFT, LOAD_MORE_MAX, PAGE_SIZE, SORTS, SORT_OPTIONS, _clean_text, _few_left_at, _few_left_threshold, _filter_query, _find_collection, _match_quiz_links, _matches_filters, _product_info_html, _product_json_ld, _products, _section_products, _with_category_ids, collection_url, parse_collection_filters, product_details, product_drop
 from .content import _article_drop, _blog_drop, blog_posts, page_content
-from .css import ANIMATION_JS, BLOCKS_JS, CONTENT_MOBILE_CSS, CUSTOM_CSS, FALLBACK_INDEX, PRODUCT_INFO_JS, SEARCH_JS, SECTION_CSS, TYPE_CSS, WISHLIST_PREVIEW_JS, WISHLIST_SAMPLE_CSS, _FAVICON_URL, _collect_fonts, _section_css, _stock_config_script, _theme_button, google_fonts_link, store_custom_css, text_attrs, theme_css
+from .css import ANIMATION_JS, BLOCKS_JS, CONTENT_MOBILE_CSS, CUSTOM_CSS, FALLBACK_INDEX, PRODUCT_INFO_JS, SEARCH_JS, SECTION_CSS, TYPE_CSS, WISHLIST_PREVIEW_JS, WISHLIST_SAMPLE_CSS, _FAVICON_URL, _collect_fonts, _section_css, _stock_config_script, _theme_button, _without_card_element, google_fonts_link, store_custom_css, text_attrs, theme_css
 from .customer import _STORE_COUNTRY_BY_CURRENCY, _customer_drop, _sample_customer_drop, _with_customer_link, _with_guest_cart_link
 from .engine import _env_key, _environment, _fill_slots, _synced_html, _template_slots, customer_auth_content
 from .nav import STOCK_JS, _menu_lines, _nav, currency_symbol, dead_menu_urls, layout_data, navbar_menu_links, shop_api_url, shop_url
@@ -151,6 +152,15 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
         wishlist_ids = [product_id for product_id in wishlist_ids if product_id in available_ids]
     if wishlist_page_ids is not None:
         wishlist_ids = list(wishlist_page_ids)  # the wishlist page and its header count / hearts agree
+
+    # The "wishlist" app (see apps/platform_admin/app_catalog.py): not installed, no hearts and no count.
+    # Saved wishlist rows are untouched - they just stop showing until the store installs it again.
+    wishlist_installed = feature_flags.is_enabled("wishlist", store)
+    if not wishlist_installed:
+        wishlist_ids = []
+        # The theme-wide "Card elements" setting can also turn the heart on for every card
+        # (snippets/product-card.liquid's `pc_el contains ',wishlist,'`); drop it here too.
+        settings["product_card_elements"] = _without_card_element(settings.get("product_card_elements"), "wishlist")
 
     cart_count = cart_data.item_count(store, cart_session)
 
@@ -415,7 +425,10 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
     synced_html = {}
     env_key = _env_key(files, base_url, settings["currency_symbol"]) if synced else None
     for name, section in synced.items():
-        synced_html[name] = _synced_html(store, store_theme, name, section, data, env, env_key, common, editor)
+        synced_html[name] = _synced_html(
+            store, store_theme, name, section, data, env, env_key, common, editor,
+            wishlist_installed=wishlist_installed,
+        )
         if only_section == name:
             return synced_html[name]
 
@@ -558,6 +571,13 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
                         shown = {c["type"]: c["settings"] for c in card_at[1].get("children") or [] if not c.get("hidden")}
                         section["cart_icon"] = shown.get("card_cart_icon")
                         section["wishlist_heart"] = shown.get("card_wishlist")
+
+            # The "wishlist" app: hide the heart wherever this section would show it, however it's drawn
+            # (the plain "Wishlist heart" block, or the "Product card" block's own wishlist part).
+            if not wishlist_installed:
+                section["wishlist_heart"] = None
+                if section.get("card") is not None:
+                    section["card"] = dict(section["card"], wishlist=None, has_wishlist=False)
 
             if _sec_schema.get("uses_products"):
                 ss = section["settings"]

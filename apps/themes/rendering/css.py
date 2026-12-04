@@ -672,6 +672,18 @@ def _card_elements_css(value):
     return rules
 
 
+def _without_card_element(value, name):
+    """
+    `value` (a theme's "Card elements" setting, e.g. "image,-vendor,title,...,wishlist") with the
+    bare `name` token dropped - an already-hidden "-name" token is left alone (it does nothing either
+    way). Used to hide the wishlist heart here too when the "wishlist" app isn't installed, without
+    touching the store's saved setting: a reinstall shows it exactly where the owner left it.
+    """
+    if not value:
+        return value
+    return ",".join(part for part in value.split(",") if part != name)
+
+
 def _card_css(uid, children):
     """
     The CSS of a section's "Product card" block: one rule per part the owner changed, scoped to that section's

@@ -26,6 +26,7 @@ from apps.currency import storefront as fx_storefront
 from apps.customers.models import Customer
 from apps.gift_cards import services as gift_card_services
 from apps.orders import services as orders_services
+from apps.platform_admin import flags as feature_flags
 from apps.tenancy.models import Store
 
 from .. import cart as cart_data, privacy
@@ -318,6 +319,8 @@ def _with_cart_cors(view):
 def storefront_wishlist_item(request, store_slug):
     """Update the guest wishlist (kept under the shopper's cart id); these changes do not modify protected customer data."""
     store = get_object_or_404(Store, store_slug=store_slug)
+    if not feature_flags.is_enabled("wishlist", store):
+        raise Http404("Wishlist is not installed for this store.")
     # The storefront page runs in a sandbox: it sends the cart id its heart was given instead of a cookie
     cart_id = cart_data.clean_id(request.POST.get("cart") or request.headers.get("X-Cart-Session", ""))
     ids = cart_data.get_wishlist(store, request, cart_id)

@@ -194,7 +194,7 @@ def _env_key(files, base_url, currency):
     return hashlib.sha256(json.dumps([base_url, currency, snippets]).encode("utf-8")).hexdigest()
 
 
-def _synced_html(store, store_theme, name, section, data, env, env_key, context, editor):
+def _synced_html(store, store_theme, name, section, data, env, env_key, context, editor, wishlist_installed=True):
     raw = (data.get("sections") or {}).get(name)
     if name == "header":
         # Links from Admin > Menus fill the navbar while the header has no menu links of its own
@@ -217,9 +217,15 @@ def _synced_html(store, store_theme, name, section, data, env, env_key, context,
         if not has_custom_links and context.get("menu_links"):
             link = [{"type": "link", "settings": {"label": m["label"], "url": m["raw"]}} for m in context["menu_links"]]
             raw = dict(values, blocks=link + unique_blocks)
+    values = raw if raw is not None else section["values"]
+    if name == "header" and not wishlist_installed:
+        # The "wishlist" app: the header's own "Wishlist icon" block stays saved, just hidden while uninstalled
+        kept = [b for b in (values.get("blocks") or []) if not (isinstance(b, dict) and b.get("type") == "wishlist")]
+        if kept != (values.get("blocks") or []):
+            values = dict(values, blocks=kept)
     return sync.render_section(
         name, theme_id=store_theme.theme_id, content=section["content"],
-        values=raw if raw is not None else section["values"], env=env, env_key=env_key,
+        values=values, env=env, env_key=env_key,
         context=context, editor=editor, link=lambda url: _resolve_link(shop_url(store), url),
         menus=menu_resolver(store, shop_url(store)),
     )

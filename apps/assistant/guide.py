@@ -12,7 +12,7 @@ CLOSE = 0.6  # an entry scoring at least this share of the best one is offered a
 
 STOP_WORDS = frozenset(
     "a an the to of in on for and or i my me do how can where what is are it this that change edit "
-    "update set make want need would like please store shop admin find".split()
+    "update set make want need would like please store shop admin find fix".split()
 )
 # Words an owner may use for what the guide calls something else
 SYNONYMS = {
@@ -78,19 +78,22 @@ def load():
 
 
 def score(entry, query_tokens):
-    """Whole keyword phrases count most, then single words of keywords, then words of the task title."""
+    """Whole keyword phrases count most, then single words of keywords (each counted once per
+    entry, not once per keyword phrase it appears in), then words of the task title."""
     if not query_tokens:
         return 0.0
     query = set(query_tokens)
     joined = " ".join(query_tokens)
     total = 0.0
+    keyword_words = set()
     for keyword in entry.keywords:
         words = tokens(keyword)
         if not words:
             continue
         if len(words) > 1 and " ".join(words) in joined:
             total += 3.0 * len(words)
-        total += 1.0 * len(query & set(words))
+        keyword_words.update(words)
+    total += 1.0 * len(query & keyword_words)
     total += 1.5 * len(query & set(tokens(entry.task)))
     return total
 

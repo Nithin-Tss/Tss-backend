@@ -392,3 +392,127 @@ steps:
 1. Open "Inventory".
 2. Use the stock filter to choose "In stock", "Out of stock", "Low stock (≤ 5)", "Committed" or "Unavailable".
 3. Use "Search and filter" to find a product by name.
+
+## domain-troubleshoot-dns
+task: Fix a domain stuck on "Invalid DNS" or see its records again
+keywords: invalid dns, dns not working, domain not connecting, dns records, cname record, a record, ssl certificate, domain pending, fix domain, dns setup
+open: settings_domains
+steps:
+1. Open Settings and click "Domains".
+2. Find the domain showing "Invalid DNS" and click its "DNS setup" icon (shown next to domains that are not yet connected).
+3. Under "Where is your domain registered?" choose GoDaddy, VentraIP, Namecheap, Cloudflare or "Other provider" to see matching instructions.
+4. Add or fix the record shown in the Type / Name or Host / Value table at your provider, and remove any existing record with the same name (for example a "Parked" A record).
+5. Wait for DNS to update. The status changes to "Connected" automatically once the records resolve; no need to come back and click anything.
+note: With Cloudflare, set the proxy status to DNS only (grey cloud) so the SSL certificate can be issued. DNS changes usually apply within minutes but can take up to 48 hours.
+
+## buy-or-transfer-domain
+task: Buy a new domain or transfer one in
+keywords: buy domain, buy new domain, transfer domain, register domain, purchase domain, new domain name, get a domain
+open: settings_domains
+steps:
+1. Open Settings and click "Domains".
+2. Click "Buy new domain" or "Transfer domain".
+3. Read the message: neither is built in yet.
+4. To buy one, get it from any registrar (GoDaddy, Namecheap, Cloudflare…), then click "Connect existing" to point it here.
+5. To bring one in, keep it at your current registrar and click "Connect existing" to point it here.
+note: Both buttons lead to the same "Connect existing" button, which opens the Connect existing domain form.
+
+## connect-domain-for-customer-accounts
+task: Use a separate domain for customer accounts
+keywords: customer account domain, account domain, login domain, separate domain, accounts subdomain, online store domain vs account domain, sign in domain
+open: settings_domains
+steps:
+1. Open Settings and click "Domains".
+2. Click "Connect existing".
+3. Type the domain, for example account.example.com, and set "Use for" to "Customer Account" instead of "Online Store".
+4. Click "Connect", then add the DNS records shown at your domain provider, the same way as for a storefront domain.
+note: The Domains list groups your domains under "Online Store" and "Customer Account" so you can see which does what.
+
+## primary-domain-and-remove-domain
+task: Make a domain the main address, or remove one
+keywords: primary domain, make primary, main domain, default domain, remove domain, disconnect domain, delete domain, visit domain
+open: settings_domains
+steps:
+1. Open Settings and click "Domains".
+2. To make a connected domain the main address, click its "Make primary" icon. It then shows a "Primary" label.
+3. To open a domain's live site in a new tab, click its "Visit" icon.
+4. To disconnect a domain, click its "Remove" icon and confirm.
+note: The primary domain has no "Remove" icon; make another domain primary first if you need to remove it.
+
+## discount-customer-eligibility
+task: Limit a discount to certain customers
+keywords: customer eligibility, specific customers, customer segments, who can use discount, restrict discount, eligible customers, first time buyers, abandoned checkout, email subscribers
+open: discounts
+steps:
+1. Open "Discounts", click "Create discount" (or open an existing one), and choose a type.
+2. Under "Customer eligibility", choose "All customers", "Specific customer segments" or "Specific customers".
+3. For segments, pick one: "Customers who have purchased", "Email subscribers", "Abandoned checkouts (last 30 days)" or "First-time buyers".
+4. For specific customers, click "Browse customers" and tick who the discount applies to.
+5. Click "Save discount".
+
+## discount-usage-limits-and-minimums
+task: Limit how many times a discount can be used, or require a minimum purchase
+keywords: usage limit, maximum uses, limit uses, one per customer, minimum purchase, minimum order amount, minimum quantity, discount limit, limit discount uses
+open: discounts
+steps:
+1. Open "Discounts" and open or create a discount.
+2. Under "Minimum purchase requirements", choose "No minimum requirements", a minimum purchase amount, or "Minimum quantity of items", and enter the amount or quantity.
+3. Under "Maximum discount uses", tick "Limit number of times this discount can be used in total" and enter a number.
+4. Tick "Limit to one use per customer" to stop the same customer using it twice; their email or phone number is checked at checkout.
+5. Click "Save discount".
+
+## discount-combinations
+task: Let a discount combine with other discounts
+keywords: combine discounts, stack discounts, combinations, discount stacking, use discounts together, multiple discounts, can't combine
+open: discounts
+steps:
+1. Open "Discounts" and open or create a discount.
+2. Under "Combinations", tick which kinds this discount can be combined with: "Product discounts", "Order discounts" and, for discounts that are not Free shipping, "Shipping discounts".
+3. Leave all three unticked so the discount cannot be combined with anything else.
+4. Click "Save discount".
+note: Eligible discounts are combined automatically when applied to an order.
+
+## discount-active-dates
+task: Schedule when a discount starts and ends
+keywords: schedule discount, start date, end date, active dates, discount expiry, expire discount, future discount, start time, set end date
+open: discounts
+steps:
+1. Open "Discounts" and open or create a discount.
+2. Under "Active dates", set the "Start date" and "Start time".
+3. Tick "Set end date" to give it an end date and time; leave it unticked to run with no end date.
+4. Click "Save discount".
+note: A discount with a start date in the future shows as "Scheduled" in the Discounts list, then "Active" once it begins, and "Expired" once its end date passes or it is deactivated.
+
+## manage-existing-discounts
+task: Activate, deactivate, tag or delete existing discounts
+keywords: activate discount, deactivate discount, pause discount, delete discount, bulk discount actions, tag discount, export discounts, find discount, search discounts, discount status
+open: discounts
+steps:
+1. Open "Discounts". Each discount's "Status" column shows "Active", "Scheduled" or "Expired".
+2. Click a discount's status to open its menu, then click "Activate" or "Deactivate".
+3. Tick the checkboxes next to several discounts, then use "Activate discounts", "Deactivate discounts", or the "•••" menu for "Add tags", "Remove tags" or "Delete discounts".
+4. Use "Search and filter" at the top of the list, or the status buttons ("All", "Active", "Scheduled", "Expired"), to find a discount.
+5. Click "Export" to download your discounts as a file.
+note: Deleting a discount cannot be undone.
+
+## add-or-switch-theme
+task: Add a new theme or pick one from the theme library
+keywords: new theme, add theme, theme library, discover themes, change theme, browse themes, preset theme, blank theme, theme limit, multiple themes
+open: online_store
+steps:
+1. Open the Online Store page.
+2. Under "Discover themes", use the category buttons to browse, then click "Add" on a theme you like. It is saved as a draft; your live theme isn't touched until you publish it.
+3. To start from a blank theme instead, click "+ New" under "Draft themes" (or "Your themes" if you have none yet), name it, and click "Create".
+4. Click "Edit theme" on the new draft to open it in the customizer.
+note: You can have up to 20 themes; delete a draft to add another once you reach the limit. Picking your very first theme goes live right away.
+
+## duplicate-rename-delete-theme
+task: Duplicate, rename or delete a theme
+keywords: duplicate theme, copy theme, rename theme, delete theme, remove theme, theme menu, theme options
+open: online_store
+steps:
+1. Open the Online Store page.
+2. Click the "⋯" menu on the theme (your live theme or a draft).
+3. Click "Rename" to change its name, or "Duplicate" to save a copy as a new draft.
+4. For a draft you no longer want, click "Delete" in the same menu and confirm.
+note: "Edit code" in the same menu opens that theme's code editor. Your live theme has no "Delete" option; publish a different theme first if you want to remove it.

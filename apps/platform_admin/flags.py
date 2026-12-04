@@ -27,6 +27,13 @@ REGISTRY = {
         "Show merchants the Help chat widget (answers from help articles, can raise support tickets).",
         True,
     ),
+    # Apps catalog (apps/platform_admin/app_catalog.py): a store installs/uninstalls this for
+    # itself from Admin > Apps, which sets its own FeatureFlagOverride. Off everywhere else.
+    "wishlist": (
+        "Wishlist",
+        "Free app: lets shoppers save products to a wishlist on the storefront.",
+        False,
+    ),
 }
 
 

@@ -90,6 +90,7 @@ from .css import (
     CARD_MAX_WIDTHS,
     CARD_ELEMENT_SELECTORS,
     _card_elements_css,
+    _without_card_element,
     _card_css,
     _panel_css,
     _SECTION_ID,
