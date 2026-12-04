@@ -432,9 +432,12 @@ class CrossStoreRecordTest(StoreClientMixin, APITestCase):
 
     def setUp(self):
         self.token_a, store_a = self.sign_up("a@example.com", "Store A")
-        self.a = self.make_records(Store.objects.get(pk=store_a["storeId"]), "a@example.com")
+        self.store_a_id = store_a["storeId"]
+        self.install_app("wishlist", self.store_a_id)
+        self.a = self.make_records(Store.objects.get(pk=self.store_a_id), "a@example.com")
         self.token_b, store_b = self.sign_up("b@example.com", "Store B")  # the client stays in store B
         self.store_b_id = store_b["storeId"]
+        self.install_app("wishlist", self.store_b_id)
         self.b = self.make_records(Store.objects.get(pk=self.store_b_id), "b@example.com")
 
     def make_records(self, store, owner_email):

@@ -2594,6 +2594,15 @@ class UnavailableProductJourneyTests(JourneyHelpers, APITestCase):
 
     def setUp(self):
         super().setUp()
+        # Turns the "wishlist" app on for this store, as Admin > Apps would (see
+        # platform_admin.views.AppInstallView): JourneyHelpers doesn't mix in StoreClientMixin,
+        # so this doesn't have its install_app helper.
+        from apps.platform_admin.models import FeatureFlag, FeatureFlagOverride
+
+        flag, _ = FeatureFlag.objects.get_or_create(
+            key="wishlist", defaults={"name": "Wishlist", "description": "", "enabled": False, "rollout_percent": 0},
+        )
+        FeatureFlagOverride.objects.update_or_create(flag=flag, store_id=self.store_id, defaults={"enabled": True})
         self.gadget = self.product("Gadget zeta")
         self.shelf = self.collection("Shelf", [self.gadget["id"]])
         index = self.client.get("/api/v1/themes/settings/").json()["templates"]["index"]
