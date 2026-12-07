@@ -308,7 +308,7 @@ html body .site-header__logo{flex-shrink:0!important;max-width:60vw!important;ov
 html body .site-header__logo img{display:block!important;flex-shrink:0!important;width:auto!important;max-width:100%!important;max-height:48px!important;height:auto!important;object-fit:contain!important}
 /* Mobile nav drawer: open state actually ends up shown (transform none / visible), even if a store's own CSS
    never got an "is-open" rule of its own */
-html body .site-header__drawer{overflow:hidden!important}
+html body .site-header__drawer{overflow:hidden!important;overflow:clip!important}
 html body .site-header__drawer.is-open{transform:none!important;visibility:visible!important}
 html body .site-header__drawer-head{position:sticky!important;top:0!important;z-index:2!important;display:flex!important;align-items:center!important;justify-content:space-between!important}
 html body .site-header__nav .site-header__item.is-open>.mega-menu,
