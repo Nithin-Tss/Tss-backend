@@ -18,6 +18,7 @@ from apps.commerce import tests as base_tests
 from apps.commerce.models import Checkout
 from apps.inventory.services import sellable, set_available
 from apps.orders.models import Order
+from apps.tenancy.models import Store
 
 from django.urls import include, path
 
@@ -731,3 +732,324 @@ class StripeTests(base_tests.CommerceTestBase):
         self.assertEqual(StockReservation.objects.get(checkout_id=checkout.pk).status, StockReservation.CONVERTED)
         item = InventoryItem.objects.get(variant=self.variant, location=self.location)
         self.assertEqual((item.available, item.committed, item.on_hand), (0, 1, 1))
+
+
+@override_settings(
+    ROOT_URLCONF="apps.payments.test_stripe",
+    STRIPE_SECRET_KEY="sk_test",
+    STRIPE_PUBLISHABLE_KEY="pk_test",
+    STRIPE_WEBHOOK_SECRET="whsec_platform_test",
+)
+class StripeWebhookTenantIsolationTests(base_tests.CommerceTestBase):
+    def setUp(self):
+        super().setUp()
+        from . import crypto
+
+        self.store_a = self.store
+        self.secret_a = "whsec_store_a_test"
+        self.acct_a = f"acct_a_{self.store_a.pk.hex[:12]}"
+        self.store_a.stripe_account_id = self.acct_a
+        self.store_a.stripe_webhook_secret_enc = crypto.encrypt(self.secret_a)
+        self.store_a.stripe_charges_enabled = False
+        self.store_a.stripe_details_submitted = False
+        self.store_a.save()
+
+        self.acct_b = f"acct_b_{self.store_a.pk.hex[:12]}"
+        self.secret_b = "whsec_store_b_test"
+        self.store_b = Store.objects.create(
+            store_name="Store B",
+            store_slug="store-b",
+            status="active",
+            stripe_account_id=self.acct_b,
+            stripe_webhook_secret_enc=crypto.encrypt(self.secret_b),
+            stripe_charges_enabled=True,
+            stripe_details_submitted=True,
+        )
+
+    def _signed_header(self, payload, secret, timestamp=None):
+        ts = int(time.time()) if timestamp is None else timestamp
+        digest = hmac.new(secret.encode(), f"{ts}.{payload}".encode(), hashlib.sha256).hexdigest()
+        return f"t={ts},v1={digest}"
+
+    def _post_store_webhook(self, store_id, event_dict, secret, bad_signature=False):
+        payload = json.dumps(event_dict)
+        sig_secret = "whsec_invalid" if bad_signature else secret
+        header = self._signed_header(payload, sig_secret)
+        return self.client.generic(
+            "POST",
+            f"/api/v1/payments/stripe/webhook/{store_id}/",
+            payload.encode(),
+            content_type="application/json",
+            HTTP_STRIPE_SIGNATURE=header,
+        )
+
+    def _post_platform_webhook(self, event_dict, secret="whsec_platform_test"):
+        payload = json.dumps(event_dict)
+        header = self._signed_header(payload, secret)
+        return self.client.generic(
+            "POST",
+            "/api/v1/payments/stripe/webhook/",
+            payload.encode(),
+            content_type="application/json",
+            HTTP_STRIPE_SIGNATURE=header,
+        )
+
+    def test_store_a_webhook_cannot_disable_store_b_charges(self):
+        from apps.webhooks import incoming
+        from apps.webhooks.models import IncomingWebhookReceipt
+
+        event = {
+            "id": "evt_disable_b",
+            "object": "event",
+            "type": "account.updated",
+            "data": {
+                "object": {
+                    "id": self.acct_b,
+                    "charges_enabled": False,
+                    "details_submitted": False,
+                }
+            },
+        }
+        with mock.patch.object(incoming, "enqueue", wraps=incoming.enqueue) as enq:
+            r = self._post_store_webhook(self.store_a.pk, event, self.secret_a)
+        self.assertEqual(r.status_code, 400)
+        enq.assert_not_called()
+        self.assertEqual(IncomingWebhookReceipt.objects.count(), 0)
+        self.store_b.refresh_from_db()
+        self.assertTrue(self.store_b.stripe_charges_enabled)
+        self.assertTrue(self.store_b.stripe_details_submitted)
+
+    def test_store_a_webhook_cannot_enable_store_b_charges(self):
+        from apps.webhooks import incoming
+        from apps.webhooks.models import IncomingWebhookReceipt
+
+        self.store_b.stripe_charges_enabled = False
+        self.store_b.stripe_details_submitted = False
+        self.store_b.save()
+
+        event = {
+            "id": "evt_enable_b",
+            "object": "event",
+            "type": "account.updated",
+            "data": {
+                "object": {
+                    "id": self.acct_b,
+                    "charges_enabled": True,
+                    "details_submitted": True,
+                }
+            },
+        }
+        with mock.patch.object(incoming, "enqueue", wraps=incoming.enqueue) as enq:
+            r = self._post_store_webhook(self.store_a.pk, event, self.secret_a)
+        self.assertEqual(r.status_code, 400)
+        enq.assert_not_called()
+        self.assertEqual(IncomingWebhookReceipt.objects.count(), 0)
+        self.store_b.refresh_from_db()
+        self.assertFalse(self.store_b.stripe_charges_enabled)
+        self.assertFalse(self.store_b.stripe_details_submitted)
+
+    def test_store_a_webhook_rejects_mismatched_top_level_account_and_object_id(self):
+        from apps.webhooks import incoming
+        from apps.webhooks.models import IncomingWebhookReceipt
+
+        # Mismatched top-level account claiming Store B
+        event = {
+            "id": "evt_mismatch_top",
+            "object": "event",
+            "type": "account.updated",
+            "account": self.acct_b,
+            "data": {"object": {"id": self.acct_a, "charges_enabled": True, "details_submitted": True}},
+        }
+        with mock.patch.object(incoming, "enqueue", wraps=incoming.enqueue) as enq:
+            r = self._post_store_webhook(self.store_a.pk, event, self.secret_a)
+        self.assertEqual(r.status_code, 400)
+        enq.assert_not_called()
+        self.assertEqual(IncomingWebhookReceipt.objects.count(), 0)
+
+        # Mismatched object.id when account omitted
+        event_obj = {
+            "id": "evt_mismatch_obj",
+            "object": "event",
+            "type": "account.updated",
+            "data": {"object": {"id": f"acct_other_{self.store_a.pk.hex[:6]}", "charges_enabled": True}},
+        }
+        with mock.patch.object(incoming, "enqueue", wraps=incoming.enqueue) as enq:
+            r2 = self._post_store_webhook(self.store_a.pk, event_obj, self.secret_a)
+        self.assertEqual(r2.status_code, 400)
+        enq.assert_not_called()
+        self.assertEqual(IncomingWebhookReceipt.objects.count(), 0)
+
+        self.store_a.refresh_from_db()
+        self.store_b.refresh_from_db()
+        self.assertFalse(self.store_a.stripe_charges_enabled)
+        self.assertTrue(self.store_b.stripe_charges_enabled)
+
+    def test_platform_webhook_ignores_mismatched_event_account_and_object_id(self):
+        event = {
+            "id": "evt_platform_mismatch",
+            "object": "event",
+            "type": "account.updated",
+            "account": self.acct_a,
+            "data": {
+                "object": {
+                    "id": self.acct_b,
+                    "charges_enabled": False,
+                    "details_submitted": False,
+                }
+            },
+        }
+        with self.assertLogs("apps.payments.tasks", level="ERROR"):
+            r = self._post_platform_webhook(event)
+        self.assertEqual(r.status_code, 200)
+        self.store_a.refresh_from_db()
+        self.store_b.refresh_from_db()
+        self.assertFalse(self.store_a.stripe_charges_enabled)
+        self.assertTrue(self.store_b.stripe_charges_enabled)
+        self.assertTrue(self.store_b.stripe_details_submitted)
+
+    def test_missing_or_empty_event_account_is_rejected_safely(self):
+        for idx, account_val in enumerate((None, "")):
+            event = {
+                "id": f"evt_no_acct_{idx}",
+                "object": "event",
+                "type": "account.updated",
+                "data": {
+                    "object": {
+                        "id": self.acct_b,
+                        "charges_enabled": False,
+                        "details_submitted": False,
+                    }
+                },
+            }
+            if account_val is not None:
+                event["account"] = account_val
+            with self.assertLogs("apps.payments.tasks", level="ERROR"):
+                r = self._post_platform_webhook(event)
+            self.assertEqual(r.status_code, 200)
+
+        self.store_b.refresh_from_db()
+        self.assertTrue(self.store_b.stripe_charges_enabled)
+        self.assertTrue(self.store_b.stripe_details_submitted)
+
+    def test_unconnected_store_webhook_cannot_process_account_updated(self):
+        from apps.webhooks import incoming
+        from apps.webhooks.models import IncomingWebhookReceipt
+        from . import crypto
+
+        unconnected_secret = "whsec_unconnected_test"
+        unconnected = Store.objects.create(
+            store_name="Unconnected",
+            store_slug="unconnected",
+            status="active",
+            stripe_account_id="",
+            stripe_webhook_secret_enc=crypto.encrypt(unconnected_secret),
+        )
+        event = {
+            "id": "evt_unconnected",
+            "object": "event",
+            "type": "account.updated",
+            "data": {
+                "object": {
+                    "id": self.acct_b,
+                    "charges_enabled": False,
+                    "details_submitted": False,
+                }
+            },
+        }
+        with mock.patch.object(incoming, "enqueue", wraps=incoming.enqueue) as enq:
+            r = self._post_store_webhook(unconnected.pk, event, unconnected_secret)
+        self.assertEqual(r.status_code, 400)
+        enq.assert_not_called()
+        self.assertEqual(IncomingWebhookReceipt.objects.count(), 0)
+        self.store_b.refresh_from_db()
+        self.assertTrue(self.store_b.stripe_charges_enabled)
+
+    def test_valid_store_a_account_updated_updates_only_store_a(self):
+        from apps.webhooks.models import IncomingWebhookReceipt, PROCESSED
+
+        self.store_b.stripe_charges_enabled = False
+        self.store_b.stripe_details_submitted = False
+        self.store_b.save()
+
+        # Direct webhook event (no top-level account; object.id matches Store A)
+        event = {
+            "id": "evt_valid_a",
+            "object": "event",
+            "type": "account.updated",
+            "data": {
+                "object": {
+                    "id": self.acct_a,
+                    "charges_enabled": True,
+                    "details_submitted": True,
+                }
+            },
+        }
+        r = self._post_store_webhook(self.store_a.pk, event, self.secret_a)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(IncomingWebhookReceipt.objects.filter(status=PROCESSED).count(), 1)
+        self.store_a.refresh_from_db()
+        self.store_b.refresh_from_db()
+        self.assertTrue(self.store_a.stripe_charges_enabled)
+        self.assertTrue(self.store_a.stripe_details_submitted)
+        self.assertFalse(self.store_b.stripe_charges_enabled)
+        self.assertFalse(self.store_b.stripe_details_submitted)
+
+    def test_store_webhook_rejects_invalid_signature_and_stores_no_receipt(self):
+        from apps.webhooks import incoming
+        from apps.webhooks.models import IncomingWebhookReceipt
+
+        event = {
+            "id": "evt_bad_sig",
+            "object": "event",
+            "type": "account.updated",
+            "data": {"object": {"id": self.acct_a, "charges_enabled": True, "details_submitted": True}},
+        }
+        with mock.patch.object(incoming, "enqueue", wraps=incoming.enqueue) as enq:
+            r = self._post_store_webhook(self.store_a.pk, event, self.secret_a, bad_signature=True)
+        self.assertEqual(r.status_code, 400)
+        enq.assert_not_called()
+        self.assertEqual(IncomingWebhookReceipt.objects.count(), 0)
+        self.store_a.refresh_from_db()
+        self.assertFalse(self.store_a.stripe_charges_enabled)
+
+    def test_store_webhook_payment_succeeded_remains_scoped_to_store_a(self):
+        from apps.orders.models import Order
+
+        self.store_a.stripe_charges_enabled = True
+        self.store_a.save()
+
+        h = base_tests.PlaceOrderTests.h
+        added = self.client.post(
+            "/api/v1/storefront/shop/cart/items/",
+            {"product": str(self.product.pk), "quantity": 1},
+            format="json",
+            **h,
+        )
+        self.assertEqual(added.status_code, 201, added.data)
+        checkout_resp = self.client.post(
+            "/api/v1/storefront/shop/checkout/",
+            {"email": "buyer@example.com", "shipping_address": base_tests.PlaceOrderTests.address},
+            format="json",
+            **h,
+        )
+        self.assertEqual(checkout_resp.status_code, 201, checkout_resp.data)
+        checkout = Checkout.objects.get(pk=checkout_resp.data["id"])
+
+        paid_obj = {
+            "id": "pi_store_a_1",
+            "object": "payment_intent",
+            "status": "succeeded",
+            "amount": int(checkout.total_amount * 100),
+            "currency": checkout.currency.lower(),
+            "metadata": {"checkout_id": str(checkout.pk), "store_id": str(self.store_a.pk)},
+        }
+        event = {
+            "id": "evt_paid_store_a",
+            "object": "event",
+            "type": "payment_intent.succeeded",
+            "data": {"object": paid_obj},
+        }
+        r = self._post_store_webhook(self.store_a.pk, event, self.secret_a)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(Order.objects.filter(store=self.store_a).count(), 1)
+        self.assertEqual(Order.objects.filter(store=self.store_b).count(), 0)

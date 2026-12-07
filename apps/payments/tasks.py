@@ -47,6 +47,15 @@ def _handle(data):
     elif event["type"] == "account.application.deauthorized" and account_id:
         stripe_service.disconnect(account_id)
     elif event["type"] == "account.updated":
-        store = Store.objects.filter(stripe_account_id=obj["id"]).first()
+        obj_id = stripe_service.plain(obj).get("id")
+        if not account_id or not obj_id or obj_id != account_id:
+            logger.error(
+                "Ignoring Stripe account.updated event %s: event account %r does not match object id %r",
+                event["id"] if "id" in event else None,
+                account_id,
+                obj_id,
+            )
+            return
+        store = Store.objects.filter(stripe_account_id=account_id).first()
         if store:
             stripe_service.sync_account(store, account=obj)

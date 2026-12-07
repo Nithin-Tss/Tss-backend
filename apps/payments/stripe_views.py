@@ -108,7 +108,25 @@ class StoreStripeWebhookView(APIView):
             event = stripe.Webhook.construct_event(request.body, request.headers.get("Stripe-Signature", ""), secret)
         except (ValueError, stripe.SignatureVerificationError):
             return HttpResponse(status=400)
+        if not store.stripe_account_id:
+            logger.warning("Rejecting Stripe webhook for unconnected store %s", store.pk)
+            return HttpResponse(status=400)
         data = event.to_dict() if hasattr(event, "to_dict") else dict(event)
+        raw_data = data.get("data")
+        obj = raw_data.get("object") if isinstance(raw_data, dict) else None
+        obj_id = obj.get("id") if isinstance(obj, dict) else None
+        if data.get("account") and data["account"] != store.stripe_account_id:
+            logger.warning(
+                "Rejecting Stripe webhook with mismatched account %r for store %s (%s)",
+                data.get("account"), store.pk, store.stripe_account_id,
+            )
+            return HttpResponse(status=400)
+        if data.get("type") == "account.updated" and obj_id != store.stripe_account_id:
+            logger.warning(
+                "Rejecting Stripe account.updated for %r on store %s (%s)",
+                obj_id, store.pk, store.stripe_account_id,
+            )
+            return HttpResponse(status=400)
         data["account"] = store.stripe_account_id  # direct events carry no account: it is this store's
         receipt, _ = incoming.record_receipt(incoming.STRIPE, data)
         if receipt.status == RECEIVED:
