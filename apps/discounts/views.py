@@ -3,6 +3,7 @@ from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from apps.core.viewsets import StoreScopedViewSet
@@ -12,7 +13,7 @@ from .models import Discount, DiscountCode, DiscountProduct
 from .serializers import CodeCheckSerializer, DiscountSerializer
 
 
-def _priced_items(items):
+def _priced_items(items, store=None):
     """Turn validated {"product", "quantity"} entries into amount_for's item dicts,
     with unit_price looked up from the product's own cheapest variant (never a client-sent price)."""
     if items is None:
@@ -20,6 +21,8 @@ def _priced_items(items):
     priced = []
     for entry in items:
         product = entry["product"]
+        if store is not None and product.store_id != store.pk:
+            raise ValidationError({"items": "Product does not belong to this store."})
         variant = product.variants.order_by("price").first()
         priced.append({
             "product_id": product.pk,
@@ -102,10 +105,10 @@ class DiscountViewSet(StoreScopedViewSet):
 
     @action(detail=False, methods=["post"])
     def check(self, request):
-        data = CodeCheckSerializer(data=request.data)
+        data = CodeCheckSerializer(data=request.data, context=self.get_serializer_context())
         data.is_valid(raise_exception=True)
         code = services.find_code(request.store, data.validated_data["code"])
-        items = _priced_items(data.validated_data.get("items"))
+        items = _priced_items(data.validated_data.get("items"), store=request.store)
         amount = services.amount_for(code.discount, data.validated_data["subtotal"], items=items)
         return Response({
             "code": code.code,

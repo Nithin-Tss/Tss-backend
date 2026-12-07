@@ -8,6 +8,7 @@ from .views import (
     SectionHistoryView,
     SyncTimingsView,
     ThemeCustomizerView,
+    ThemeCssView,
     ThemeEventsView,
     ThemeSectionsView,
     ThemeFilesView,
@@ -26,13 +27,12 @@ from .views import (
     StorefrontLinkView,
     UrlRedirectView,
     UrlRedirectsView,
-    theme_css,
 )
  
 urlpatterns = [
     path(
         "theme-css/<uuid:theme_id>/",
-        theme_css,
+        ThemeCssView.as_view(),
         name="theme_css",
     ),
  

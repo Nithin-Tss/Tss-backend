@@ -909,7 +909,6 @@ class RouteAuditTest(StoreClientMixin, APITestCase):
     }
     # Plain function views, outside DRF
     FUNCTION_VIEWS = {
-        "theme_css",
         # Health checks (/api/v1/health/live/, /api/v1/health/ready/)
         "healthz", "readyz",
         # The storefront theme's JSON endpoints (/api/v1/storefront/<store_slug>/...): public, keyed by the cart id

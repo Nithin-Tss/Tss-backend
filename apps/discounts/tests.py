@@ -531,3 +531,224 @@ class StaffPermissionTests(StoreClientMixin, APITestCase):
         self._staff("viewer2@example.com", "Viewer2")
         data = self.ok("post", f"{URL}check/", {"code": "STAFFCHK", "subtotal": "50"})
         self.assertEqual(data["amount"], "5.00")
+
+
+class DiscountProductTenantIsolationTests(StoreClientMixin, APITestCase):
+    def setUp(self):
+        self.token_a, store_a = self.sign_up("disc-a@example.com", "Store A")
+        self.store_a_id = store_a["storeId"]
+        self.store_a_prod_buy = self.ok(
+            "post",
+            "/api/v1/catalog/products/",
+            {"title": "Store A Shirt", "sku": "A-SHIRT", "price": "200.00"},
+            expect=201,
+        )
+        self.store_a_prod_get = self.ok(
+            "post",
+            "/api/v1/catalog/products/",
+            {"title": "Store A Cap", "sku": "A-CAP", "price": "50.00"},
+            expect=201,
+        )
+        self.disc_pct_a = self.ok(
+            "post",
+            URL,
+            {
+                "name": "Store A 10%",
+                "discount_type": "percentage",
+                "value": "10",
+                "codes": ["SAVE10A"],
+                "products": [self.store_a_prod_buy["id"]],
+            },
+            expect=201,
+        )
+        self.disc_bxgy_a = self.ok(
+            "post",
+            URL,
+            {
+                "name": "Store A BXGY",
+                "discount_type": "buy_x_get_y",
+                "value": "0",
+                "buy_quantity": 1,
+                "get_quantity": 1,
+                "buy_products": [self.store_a_prod_buy["id"]],
+                "get_products": [self.store_a_prod_get["id"]],
+                "codes": ["BXGYA"],
+            },
+            expect=201,
+        )
+
+        self.token_b, store_b = self.sign_up("disc-b@example.com", "Store B")
+        self.store_b_id = store_b["storeId"]
+        self.store_b_prod = self.ok(
+            "post",
+            "/api/v1/catalog/products/",
+            {"title": "Secret Store B Watch", "sku": "B-WATCH", "price": "999.00"},
+            expect=201,
+        )
+        self.disc_b = self.ok(
+            "post",
+            URL,
+            {
+                "name": "Store B 20%",
+                "discount_type": "percentage",
+                "value": "20",
+                "codes": ["SAVE20B"],
+                "products": [self.store_b_prod["id"]],
+            },
+            expect=201,
+        )
+        self.use(self.token_a, self.store_a_id)
+
+    def test_valid_same_store_products_work_for_check_create_and_update(self):
+        # Percentage check with valid same-store item
+        res = self.ok("post", f"{URL}check/", {
+            "code": "SAVE10A",
+            "subtotal": "200.00",
+            "items": [{"product_id": self.store_a_prod_buy["id"], "quantity": 1}],
+        })
+        self.assertEqual(res["amount"], "20.00")
+
+        # Buy X Get Y check computes amount using Store A's product variant price (50.00)
+        bxgy_res = self.ok("post", f"{URL}check/", {
+            "code": "BXGYA",
+            "subtotal": "250.00",
+            "items": [
+                {"product_id": self.store_a_prod_buy["id"], "quantity": 1},
+                {"product_id": self.store_a_prod_get["id"], "quantity": 1},
+            ],
+        })
+        self.assertEqual(bxgy_res["amount"], "50.00")
+
+        # Update Store A discount with Store A's product
+        updated = self.ok("patch", f"{URL}{self.disc_pct_a['id']}/", {
+            "products": [self.store_a_prod_buy["id"], self.store_a_prod_get["id"]],
+        })
+        self.assertEqual(
+            set(updated["products"]),
+            {self.store_a_prod_buy["id"], self.store_a_prod_get["id"]},
+        )
+
+    def test_check_rejects_store_b_product_id_without_exposing_existence_or_price(self):
+        import uuid
+
+        missing_uuid = str(uuid.uuid4())
+        # Both Store B's real product ID and a nonexistent UUID must return the exact same 400 error,
+        # whether the discount code is valid or invalid (prevents product enumeration oracle).
+        for code in ("SAVE10A", "BXGYA", "NOPE999"):
+            foreign_resp = self.client.post(f"{URL}check/", {
+                "code": code,
+                "subtotal": "500.00",
+                "items": [{"product_id": self.store_b_prod["id"], "quantity": 1}],
+            }, format="json")
+            missing_resp = self.client.post(f"{URL}check/", {
+                "code": code,
+                "subtotal": "500.00",
+                "items": [{"product_id": missing_uuid, "quantity": 1}],
+            }, format="json")
+
+            self.assertEqual(foreign_resp.status_code, 400, foreign_resp.content)
+            self.assertEqual(missing_resp.status_code, 400, missing_resp.content)
+            self.assertIn("items", foreign_resp.data)
+            self.assertEqual(
+                str(foreign_resp.data).replace(self.store_b_prod["id"], "<id>"),
+                str(missing_resp.data).replace(missing_uuid, "<id>"),
+            )
+            self.assertNotIn("Secret Store B Watch", foreign_resp.content.decode())
+            self.assertNotIn("999", foreign_resp.content.decode())
+
+    def test_check_rejects_invalid_and_malformed_product_ids(self):
+        for bad_id in ("not-a-uuid", "", None):
+            r = self.client.post(f"{URL}check/", {
+                "code": "SAVE10A",
+                "subtotal": "100.00",
+                "items": [{"product_id": bad_id, "quantity": 1}],
+            }, format="json")
+            self.assertEqual(r.status_code, 400, r.content)
+            self.assertIn("items", r.data)
+
+    def test_create_and_update_reject_store_b_products_across_all_product_fields(self):
+        # Create percentage discount with Store B product
+        r_pct = self.client.post(URL, {
+            "name": "Cross Pct",
+            "discount_type": "percentage",
+            "value": "10",
+            "products": [self.store_b_prod["id"]],
+        }, format="json")
+        self.assertEqual(r_pct.status_code, 400)
+        self.assertIn("products", r_pct.data)
+
+        # Create buy_x_get_y with Store B buy_products or get_products
+        r_buy = self.client.post(URL, {
+            "name": "Cross Buy",
+            "discount_type": "buy_x_get_y",
+            "value": "0",
+            "buy_quantity": 1,
+            "get_quantity": 1,
+            "buy_products": [self.store_b_prod["id"]],
+            "get_products": [self.store_a_prod_get["id"]],
+        }, format="json")
+        self.assertEqual(r_buy.status_code, 400)
+        self.assertIn("buy_products", r_buy.data)
+
+        r_get = self.client.post(URL, {
+            "name": "Cross Get",
+            "discount_type": "buy_x_get_y",
+            "value": "0",
+            "buy_quantity": 1,
+            "get_quantity": 1,
+            "buy_products": [self.store_a_prod_buy["id"]],
+            "get_products": [self.store_b_prod["id"]],
+        }, format="json")
+        self.assertEqual(r_get.status_code, 400)
+        self.assertIn("get_products", r_get.data)
+
+        # Update Store A discounts with Store B product IDs
+        u_pct = self.client.patch(f"{URL}{self.disc_pct_a['id']}/", {
+            "products": [self.store_b_prod["id"]],
+        }, format="json")
+        self.assertEqual(u_pct.status_code, 400)
+        self.assertIn("products", u_pct.data)
+
+        u_buy = self.client.patch(f"{URL}{self.disc_bxgy_a['id']}/", {
+            "buy_products": [self.store_b_prod["id"]],
+        }, format="json")
+        self.assertEqual(u_buy.status_code, 400)
+        self.assertIn("buy_products", u_buy.data)
+
+        u_get = self.client.patch(f"{URL}{self.disc_bxgy_a['id']}/", {
+            "get_products": [self.store_b_prod["id"]],
+        }, format="json")
+        self.assertEqual(u_get.status_code, 400)
+        self.assertIn("get_products", u_get.data)
+
+        # Store A cannot retrieve or update Store B's discount directly
+        self.assertEqual(self.client.get(f"{URL}{self.disc_b['id']}/").status_code, 404)
+        self.assertEqual(self.client.patch(f"{URL}{self.disc_b['id']}/", {"value": "50"}, format="json").status_code, 404)
+
+    def test_role_without_products_view_cannot_probe_products_via_discount_check(self):
+        # Staff with discounts.view only (no products.view)
+        staff_token, _ = self.sign_up("disc-viewer-only@example.com", "Viewer Only Own")
+        self.use(self.token_a, self.store_a_id)
+        role = self.ok("post", "/api/v1/roles/", {
+            "name": "Discount Check Only",
+            "permissions": ["discounts.view"],
+        }, expect=201)
+        self.ok("post", "/api/v1/members/", {
+            "email": "disc-viewer-only@example.com",
+            "roleIds": [role["id"]],
+        }, expect=201)
+        self.use(staff_token, self.store_a_id)
+
+        # Without items works cleanly
+        ok_resp = self.ok("post", f"{URL}check/", {"code": "SAVE10A", "subtotal": "100.00"})
+        self.assertEqual(ok_resp["amount"], "10.00")
+
+        # Referencing products requires products.view; both Store A and Store B products fail identically
+        for pid in (self.store_a_prod_buy["id"], self.store_b_prod["id"]):
+            r = self.client.post(f"{URL}check/", {
+                "code": "SAVE10A",
+                "subtotal": "100.00",
+                "items": [{"product_id": pid, "quantity": 1}],
+            }, format="json")
+            self.assertEqual(r.status_code, 400)
+            self.assertIn("items", r.data)
