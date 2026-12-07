@@ -35,7 +35,7 @@ from ..models import StorePage, StoreTheme
 from ..rendering import DEFAULT_SORT, _catalog, _collect_fonts, google_fonts_link, parse_collection_filters, render_page, render_synced_section_fast, shop_url
 from ..schemas import PAGES, base_page, default_template, is_page_key, public_schema, resolve, validate_custom_data
 from ..services import (
-    MAX_THEMES, code_files, create_page_template, create_theme, delete_path, delete_theme, duplicate_theme,
+    MAX_THEMES, _theme_of, code_files, create_page_template, create_theme, delete_path, delete_theme, duplicate_theme,
     generate_css_variables, page_template_keys, page_templates, publish_theme, rename_path, rename_theme,
     restore_section, save_file, save_section_values, starter_files, store_themes, synced_files, templates_changed,
 )
@@ -705,26 +705,33 @@ class ThemeSchemaView(APIView):
 # Theme CSS
 # ------------------------------------------------------------
 
-def theme_css(request, theme_id):
+class CssRenderer(BaseRenderer):
+    media_type = "text/css"
+    format = "css"
+
+    def render(self, data, accepted_media_type=None, renderer_context=None):
+        if isinstance(data, bytes):
+            return data
+        return str(data or "").encode("utf-8")
+
+
+class ThemeCssView(APIView):
     """
     GET /api/v1/themes/theme-css/<theme_id>/
 
-    Generates CSS variables from the theme's theme_data.
+    Generates CSS variables from a store-owned theme's theme_data.
     """
 
-    from ..models import Theme
+    permission_classes = [IsAuthenticated, IsStoreMember, HasStorePermission]
+    permission_resource = "themes"
+    http_method_names = ["get", "options"]
+    renderer_classes = [JSONRenderer, CssRenderer]
 
-    theme = get_object_or_404(
-        Theme,
-        id=theme_id,
-    )
+    def get(self, request, theme_id):
+        row = _theme_of(request.store, theme_id)
+        css = generate_css_variables(row.theme.theme_data or {})
+        return HttpResponse(css, content_type="text/css")
 
-    css = generate_css_variables(
-        theme.theme_data
-    )
 
-    return HttpResponse(
-        css,
-        content_type="text/css",
-    )
+theme_css = ThemeCssView.as_view()
 # ------------------------------------------------------------

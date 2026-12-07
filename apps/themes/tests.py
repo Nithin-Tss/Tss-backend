@@ -10139,3 +10139,129 @@ class StorefrontCheckoutValidationTest(StoreClientMixin, APITestCase):
         self.assertNotIn(hashlib.sha256(current.encode("utf-8")).hexdigest(), services.STARTER_UPGRADES["sections/main-checkout.liquid"])
 
 
+from apps.core.tests.test_rbac import RbacTestBase
+
+
+class ThemeCssTenantIsolationTest(RbacTestBase):
+    """IMP-003 V4: /api/v1/themes/theme-css/<theme_id>/ enforces auth, store RBAC, and tenant isolation."""
+
+    def setUp(self):
+        super().setUp()
+        self.as_owner()
+        self.pub_a = self.ok("post", "/api/v1/themes/library/", {"source": "blank", "name": "Store A Pub"}, expect=201)["id"]
+        self.draft_a = self.ok("post", "/api/v1/themes/library/", {"source": "blank", "name": "Store A Draft"}, expect=201)["id"]
+        self.ok("post", "/api/v1/themes/customizer/", {
+            "primary": "#112233", "accent": "#445566", "heading_font": "serif", "button_radius": "8px",
+        })
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/themes/customizer/",
+                {"primary": "#778899"},
+                format="json",
+                HTTP_X_THEME_ID=self.draft_a,
+            ).status_code,
+            200,
+        )
+
+        self.owner_b_token, store_b = self.sign_up("theme-b@example.com", "Store B Themes")
+        self.store_b_id = store_b["storeId"]
+        self.use(self.owner_b_token, self.store_b_id)
+        self.pub_b = self.ok("post", "/api/v1/themes/library/", {"source": "blank", "name": "Store B Pub"}, expect=201)["id"]
+        self.draft_b = self.ok("post", "/api/v1/themes/library/", {"source": "blank", "name": "Store B Draft"}, expect=201)["id"]
+        self.ok("post", "/api/v1/themes/customizer/", {"primary": "#abcdef"})
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/themes/customizer/",
+                {"primary": "#fedcba"},
+                format="json",
+                HTTP_X_THEME_ID=self.draft_b,
+            ).status_code,
+            200,
+        )
+        self.as_owner()
+
+    def _url(self, theme_id):
+        return f"/api/v1/themes/theme-css/{theme_id}/"
+
+    def test_anonymous_request_returns_401(self):
+        anon = APIClient()
+        for tid in (self.pub_a, self.pub_b, self.draft_b):
+            self.assertEqual(anon.get(self._url(tid)).status_code, 401)
+
+    def test_missing_or_unauthorized_store_header_rejected(self):
+        # Authenticated Store A owner omitting X-Store-Id -> 400
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.owner_token}")
+        self.assertEqual(self.client.get(self._url(self.pub_a)).status_code, 400)
+
+        # Authenticated Store A owner targeting Store B -> 403
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {self.owner_token}",
+            HTTP_X_STORE_ID=self.store_b_id,
+        )
+        self.assertEqual(self.client.get(self._url(self.pub_b)).status_code, 403)
+
+    def test_cross_store_published_and_draft_themes_return_404_same_as_nonexistent(self):
+        self.as_owner()
+        missing = self.client.get(self._url(uuid.uuid4()))
+        pub_b_resp = self.client.get(self._url(self.pub_b))
+        draft_b_resp = self.client.get(self._url(self.draft_b))
+
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(pub_b_resp.status_code, 404)
+        self.assertEqual(draft_b_resp.status_code, 404)
+        self.assertEqual(pub_b_resp.json(), missing.json())
+        self.assertEqual(draft_b_resp.json(), missing.json())
+        self.assertNotIn("#abcdef", pub_b_resp.content.decode())
+        self.assertNotIn("#fedcba", draft_b_resp.content.decode())
+
+    def test_authorized_store_a_owner_and_themes_view_staff_receive_css_tokens(self):
+        self.as_owner()
+        for tid, expected_color in ((self.pub_a, "#112233"), (self.draft_a, "#778899")):
+            r = self.client.get(self._url(tid), HTTP_ACCEPT="text/css")
+            self.assertEqual(r.status_code, 200, r.content)
+            self.assertTrue(r["Content-Type"].startswith("text/css"))
+            body = r.content.decode()
+            self.assertIn(f"--color-primary: {expected_color};", body)
+
+        pub_body = self.client.get(self._url(self.pub_a)).content.decode()
+        self.assertIn("--color-accent: #445566;", pub_body)
+        self.assertIn("--font-heading: serif;", pub_body)
+        self.assertIn("--button-radius: 8px;", pub_body)
+
+        # Staff with themes.view (online_store_editor) can read Store A's theme CSS
+        self.staff("theme-editor@example.com", "online_store_editor")
+        editor_resp = self.client.get(self._url(self.pub_a))
+        self.assertEqual(editor_resp.status_code, 200)
+        self.assertIn("--color-primary: #112233;", editor_resp.content.decode())
+
+    def test_staff_without_themes_view_rejected(self):
+        self.staff("no-themes@example.com", "customer_support")
+        self.assertEqual(self.client.get(self._url(self.pub_a)).status_code, 403)
+
+    def test_suspended_store_rejected(self):
+        from apps.tenancy.models import Store
+
+        self.staff("suspended-editor@example.com", "online_store_editor")
+        Store.objects.filter(pk=self.store_id).update(status="suspended")
+        try:
+            self.assertEqual(self.client.get(self._url(self.pub_a)).status_code, 403)
+        finally:
+            Store.objects.filter(pk=self.store_id).update(status="active")
+
+    def test_api_key_rejected(self):
+        self.as_owner()
+        raw_key = self.ok("post", "/api/v1/api-keys/", {
+            "name": "Theme CSS Check",
+            "scopes": ["themes.view"],
+        }, expect=201)["key"]
+        key_client = APIClient()
+        key_client.credentials(HTTP_AUTHORIZATION=f"Bearer {raw_key}")
+        self.assertEqual(key_client.get(self._url(self.pub_a)).status_code, 403)
+
+    def test_unsupported_write_methods_return_405(self):
+        self.as_owner()
+        for method in ("post", "patch", "delete"):
+            r = getattr(self.client, method)(self._url(self.pub_a), {}, format="json")
+            self.assertEqual(r.status_code, 405, method)
+
+
