@@ -9,6 +9,7 @@ from apps.core.tests.test_flow import StoreClientMixin
 from apps.core.tests.test_rbac import RbacTestBase
 from apps.customers.models import Customer, CustomerAddress
 from apps.identity.models import User
+from apps.platform_admin.models import ApiKey
 from apps.tenancy.models import Store, StoreMembership
 
 
@@ -903,4 +904,364 @@ class CustomerAddressAdditionalTests(RbacTestBase):
         self.ok("patch", f"/api/v1/customers/addresses/{created['id']}/", {"city": "Geelong"})
         self.ok("post", f"/api/v1/customers/addresses/{created['id']}/set-default/")
         self.ok("delete", f"/api/v1/customers/addresses/{created['id']}/", expect=204)
+
+
+class CustomerAddressApiKeyIsolationTest(RbacTestBase):
+    def setUp(self):
+        super().setUp()
+        # Store A setup via RbacTestBase (self.store_id / self.owner_token)
+        self.as_owner()
+        self.store_a = Store.objects.get(pk=self.store_id)
+        User.objects.filter(email="owner@example.com").update(email_verified_at=timezone.now())
+
+        self.customer_a = self.ok("post", "/api/v1/customers/", {
+            "first_name": "Alice",
+            "last_name": "StoreA",
+            "email": "alice-a@example.com",
+        }, expect=201)
+        self.addr_a = self.ok("post", "/api/v1/customers/addresses/", self._addr_payload(
+            customer=self.customer_a["id"],
+            first_name="Alice",
+        ), expect=201)
+
+        # Store B setup (distinct store with its own customer and address)
+        self.owner_b_token, self.store_b_info = self.sign_up("owner-b@example.com", "Store B")
+        self.store_b_id = self.store_b_info["storeId"]
+        self.store_b = Store.objects.get(pk=self.store_b_id)
+        self.use(self.owner_b_token, self.store_b_id)
+        self.customer_b = self.ok("post", "/api/v1/customers/", {
+            "first_name": "Bob",
+            "last_name": "StoreB",
+            "email": "bob-b@example.com",
+        }, expect=201)
+        self.addr_b = self.ok("post", "/api/v1/customers/addresses/", self._addr_payload(
+            customer=self.customer_b["id"],
+            first_name="Bob",
+            address_line_1="99 Store B Blvd",
+        ), expect=201)
+
+        # Also sign up an independent verified shopper on Store A for /me/ checks
+        self.client.credentials()
+        self.client.cookies.clear()
+        r = self.client.post("/api/v1/auth/signup/", {
+            "firstName": "Shopper",
+            "lastName": "Verified",
+            "email": "shopper-a@example.com",
+            "password": "Sturdy-pass-123",
+            "confirmPassword": "Sturdy-pass-123",
+            "mobileNumber": "9876543211",
+            "agreeTerms": True,
+        }, format="json")
+        self.assertEqual(r.status_code, 201, r.content)
+        User.objects.filter(email="shopper-a@example.com").update(email_verified_at=timezone.now())
+        self.shopper_token = r.json()["access"]
+
+    def _addr_payload(self, **extra):
+        return {
+            "address_type": "shipping",
+            "first_name": "Test",
+            "last_name": "User",
+            "address_line_1": "10 Collins St",
+            "city": "Melbourne",
+            "state": "VIC",
+            "postal_code": "3000",
+            "country": "Australia",
+            **extra,
+        }
+
+    def _make_key_client(self, scopes, name="Test Key", store_id=None, token=None):
+        if token and store_id:
+            self.use(token, store_id)
+        else:
+            self.as_owner()
+        raw_key = self.ok("post", "/api/v1/api-keys/", {
+            "name": name,
+            "scopes": list(scopes),
+        }, expect=201)["key"]
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {raw_key}")
+        return client, raw_key
+
+    def test_store_a_api_key_allowed_for_store_a_within_scope(self):
+        view_client, _ = self._make_key_client(["customers.view"], name="View Key")
+
+        # Without X-Store-Id -> defaults to Store A
+        res = view_client.get("/api/v1/customers/addresses/")
+        self.assertEqual(res.status_code, 200)
+        ids = [a["id"] for a in res.json()]
+        self.assertIn(self.addr_a["id"], ids)
+        self.assertNotIn(self.addr_b["id"], ids)
+
+        # With matching X-Store-Id: Store A
+        detail = view_client.get(
+            f"/api/v1/customers/addresses/{self.addr_a['id']}/",
+            HTTP_X_STORE_ID=self.store_id,
+        )
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["id"], self.addr_a["id"])
+
+        # Manage scope permits write operations on Store A addresses
+        manage_client, _ = self._make_key_client(["customers.manage"], name="Manage Key")
+        created = manage_client.post(
+            "/api/v1/customers/addresses/",
+            self._addr_payload(customer=self.customer_a["id"], address_type="billing"),
+            format="json",
+            HTTP_X_STORE_ID=self.store_id,
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        created_id = created.json()["id"]
+
+        patched = manage_client.patch(
+            f"/api/v1/customers/addresses/{created_id}/",
+            {"city": "Sydney"},
+            format="json",
+        )
+        self.assertEqual(patched.status_code, 200)
+        self.assertEqual(patched.json()["city"], "Sydney")
+
+        defaulted = manage_client.post(
+            f"/api/v1/customers/addresses/{created_id}/set-default/",
+            {},
+            format="json",
+        )
+        self.assertEqual(defaulted.status_code, 200)
+        self.assertTrue(defaulted.json()["is_default"])
+
+        deleted = manage_client.delete(f"/api/v1/customers/addresses/{created_id}/")
+        self.assertEqual(deleted.status_code, 204)
+
+    def test_store_a_api_key_blocked_from_store_b_even_if_creator_owns_store_b(self):
+        # Give Store A owner an active owner membership in Store B as well
+        owner_a = User.objects.get(email="owner@example.com")
+        StoreMembership.objects.create(
+            user=owner_a,
+            store=self.store_b,
+            role="owner",
+            status="active",
+        )
+        manage_client, _ = self._make_key_client(["customers.manage"], name="Cross Store Key")
+
+        # X-Store-Id pointing to Store B -> 403 on all methods
+        self.assertEqual(
+            manage_client.get("/api/v1/customers/addresses/", HTTP_X_STORE_ID=self.store_b_id).status_code,
+            403,
+        )
+        self.assertEqual(
+            manage_client.get(
+                f"/api/v1/customers/addresses/{self.addr_b['id']}/",
+                HTTP_X_STORE_ID=self.store_b_id,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            manage_client.post(
+                "/api/v1/customers/addresses/",
+                self._addr_payload(customer=self.customer_b["id"]),
+                format="json",
+                HTTP_X_STORE_ID=self.store_b_id,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            manage_client.patch(
+                f"/api/v1/customers/addresses/{self.addr_b['id']}/",
+                {"city": "Hacked"},
+                format="json",
+                HTTP_X_STORE_ID=self.store_b_id,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            manage_client.post(
+                f"/api/v1/customers/addresses/{self.addr_b['id']}/set-default/",
+                {},
+                format="json",
+                HTTP_X_STORE_ID=self.store_b_id,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            manage_client.delete(
+                f"/api/v1/customers/addresses/{self.addr_b['id']}/",
+                HTTP_X_STORE_ID=self.store_b_id,
+            ).status_code,
+            403,
+        )
+        # Even without X-Store-Id, Store B's record is never reachable by Store A's key
+        self.assertEqual(
+            manage_client.get(f"/api/v1/customers/addresses/{self.addr_b['id']}/").status_code,
+            404,
+        )
+
+    def test_missing_store_header_stays_bound_to_key_store_not_earliest_membership(self):
+        # Owner of Store B (created first) is later added to Store A and mints a Store A key
+        shared_user = User.objects.get(email="owner-b@example.com")
+        User.objects.filter(pk=shared_user.pk).update(email_verified_at=timezone.now())
+        StoreMembership.objects.create(
+            user=shared_user,
+            store=self.store_a,
+            role="owner",
+            status="active",
+        )
+        key_client, _ = self._make_key_client(
+            ["customers.view"],
+            name="Shared Owner Key",
+            store_id=self.store_id,
+            token=self.owner_b_token,
+        )
+
+        # Without X-Store-Id, must resolve to Store A (key's store), NOT Store B (earliest membership)
+        res = key_client.get("/api/v1/customers/addresses/")
+        self.assertEqual(res.status_code, 200)
+        ids = [a["id"] for a in res.json()]
+        self.assertIn(self.addr_a["id"], ids)
+        self.assertNotIn(self.addr_b["id"], ids)
+        self.assertEqual(
+            key_client.get(f"/api/v1/customers/addresses/{self.addr_b['id']}/").status_code,
+            404,
+        )
+
+    def test_api_key_insufficient_scope_returns_403_no_shopper_fallback(self):
+        # Key with products.view only (no customers.* scope) must get 403 everywhere,
+        # even though key.created_by is verified owner of Store A
+        products_client, _ = self._make_key_client(["products.view"], name="Products Only")
+        self.assertEqual(products_client.get("/api/v1/customers/addresses/").status_code, 403)
+        self.assertEqual(products_client.get("/api/v1/customers/addresses/?customer=me").status_code, 403)
+        self.assertEqual(products_client.get("/api/v1/customers/addresses/me/").status_code, 403)
+        self.assertEqual(
+            products_client.get(f"/api/v1/customers/addresses/{self.addr_a['id']}/").status_code,
+            403,
+        )
+        self.assertEqual(
+            products_client.post("/api/v1/customers/addresses/", self._addr_payload(), format="json").status_code,
+            403,
+        )
+        self.assertEqual(
+            products_client.post("/api/v1/customers/addresses/me/", self._addr_payload(), format="json").status_code,
+            403,
+        )
+
+        # Key with customers.view only cannot perform write mutations
+        view_client, _ = self._make_key_client(["customers.view"], name="View Only")
+        self.assertEqual(
+            view_client.post(
+                "/api/v1/customers/addresses/",
+                self._addr_payload(customer=self.customer_a["id"]),
+                format="json",
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            view_client.patch(
+                f"/api/v1/customers/addresses/{self.addr_a['id']}/",
+                {"city": "Nope"},
+                format="json",
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            view_client.post(
+                f"/api/v1/customers/addresses/{self.addr_a['id']}/set-default/",
+                {},
+                format="json",
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            view_client.delete(f"/api/v1/customers/addresses/{self.addr_a['id']}/").status_code,
+            403,
+        )
+
+    def test_suspended_store_rejects_api_key(self):
+        manage_client, raw_key = self._make_key_client(["customers.manage"], name="Suspended Store Key")
+        key_obj = ApiKey.objects.get(name="Suspended Store Key", store=self.store_a)
+        Store.objects.filter(pk=self.store_id).update(status="suspended")
+        try:
+            # Real API key auth request
+            self.assertEqual(manage_client.get("/api/v1/customers/addresses/").status_code, 403)
+            # Even if force_authenticate bypasses ApiKeyAuthentication, view resolves & rejects suspended store
+            forced = APIClient()
+            forced.force_authenticate(user=key_obj.created_by, token=key_obj)
+            self.assertEqual(forced.get("/api/v1/customers/addresses/").status_code, 403)
+        finally:
+            Store.objects.filter(pk=self.store_id).update(status="active")
+
+    def test_normal_user_and_shopper_me_preserved(self):
+        # Verified shopper retains /me/ GET and POST on active Store A
+        self.use(self.shopper_token, self.store_id)
+        self.assertEqual(self.ok("get", "/api/v1/customers/addresses/me/"), [])
+        created = self.ok("post", "/api/v1/customers/addresses/me/", self._addr_payload(), expect=201)
+        self.assertEqual([a["id"] for a in self.ok("get", "/api/v1/customers/addresses/me/")], [created["id"]])
+
+        # Normal Store A owner JWT still manages Store A addresses
+        self.as_owner()
+        owner_list = self.ok("get", "/api/v1/customers/addresses/")
+        self.assertTrue(any(a["id"] == self.addr_a["id"] for a in owner_list))
+
+    def test_api_keys_blocked_from_shopper_me_endpoints_and_require_customer(self):
+        # Ensure key.created_by is email-verified and has NO Customer record in Store A yet
+        self.assertFalse(
+            Customer.objects.filter(store=self.store_a, email__iexact="owner@example.com").exists()
+        )
+        initial_customer_count = Customer.objects.count()
+        initial_address_count = CustomerAddress.objects.count()
+
+        view_client, _ = self._make_key_client(["customers.view"], name="Me View Key")
+        manage_client, _ = self._make_key_client(["customers.manage"], name="Me Manage Key")
+
+        # customers.view key -> /me/ and ?customer=me rejected with 403
+        self.assertEqual(view_client.get("/api/v1/customers/addresses/me/").status_code, 403)
+        self.assertEqual(view_client.post("/api/v1/customers/addresses/me/", self._addr_payload(), format="json").status_code, 403)
+        self.assertEqual(view_client.get("/api/v1/customers/addresses/?customer=me").status_code, 403)
+
+        # customers.manage key -> /me/ and ?customer=me rejected with 403
+        self.assertEqual(manage_client.get("/api/v1/customers/addresses/me/").status_code, 403)
+        self.assertEqual(manage_client.post("/api/v1/customers/addresses/me/", self._addr_payload(), format="json").status_code, 403)
+        self.assertEqual(manage_client.get("/api/v1/customers/addresses/?customer=me").status_code, 403)
+
+        # customers.manage key creating an address without explicit customer ID -> 400 validation error
+        missing_cust = manage_client.post(
+            "/api/v1/customers/addresses/",
+            self._addr_payload(),
+            format="json",
+        )
+        self.assertEqual(missing_cust.status_code, 400)
+        self.assertIn("customer", missing_cust.json())
+
+        null_cust = manage_client.post(
+            "/api/v1/customers/addresses/",
+            self._addr_payload(customer=None),
+            format="json",
+        )
+        self.assertEqual(null_cust.status_code, 400)
+        self.assertIn("customer", null_cust.json())
+
+        # Verify rejected API-key calls created zero Customer or CustomerAddress rows
+        self.assertEqual(Customer.objects.count(), initial_customer_count)
+        self.assertEqual(CustomerAddress.objects.count(), initial_address_count)
+        self.assertFalse(
+            Customer.objects.filter(store=self.store_a, email__iexact="owner@example.com").exists()
+        )
+
+        # Explicit same-store customer ID still succeeds with customers.manage key
+        created = manage_client.post(
+            "/api/v1/customers/addresses/",
+            self._addr_payload(customer=self.customer_a["id"], address_type="billing"),
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.json()["customer"], self.customer_a["id"])
+        self.assertEqual(Customer.objects.count(), initial_customer_count)
+        self.assertEqual(CustomerAddress.objects.count(), initial_address_count + 1)
+
+        # Normal JWT shopper /me/ continues to work and creates shopper's own Customer + Address
+        self.use(self.shopper_token, self.store_id)
+        shopper_addr = self.ok("post", "/api/v1/customers/addresses/me/", self._addr_payload(), expect=201)
+        self.assertEqual(
+            [a["id"] for a in self.ok("get", "/api/v1/customers/addresses/me/")],
+            [shopper_addr["id"]],
+        )
+        self.assertTrue(
+            Customer.objects.filter(store=self.store_a, email__iexact="shopper-a@example.com").exists()
+        )
 

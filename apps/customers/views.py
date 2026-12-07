@@ -4,10 +4,10 @@ from django.db import transaction
 from django.db.models import Q
 from rest_framework import exceptions, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.response import Response
 
-from apps.core.permissions import ACTIVE, STORE_HEADER
+from apps.core.permissions import ACTIVE, STORE_HEADER, IsStoreMember, _api_key
 from apps.core.viewsets import StoreScopedViewSet
 from apps.tenancy.access import membership_permissions
 from apps.tenancy.models import Store, StoreMembership
@@ -141,6 +141,34 @@ class CustomerAddressViewSet(viewsets.ModelViewSet):
         only use stores that are open. With no X-Store-Id header we fall back to a store
         the user already belongs to or shops at, never to an arbitrary one.
         """
+        api_key = _api_key(request)
+        if api_key is not None:
+            # API keys always bind to their own store and never fall back to key.created_by memberships.
+            membership = IsStoreMember()._api_key_membership(request, api_key)
+            if membership.store.status != ACTIVE:
+                raise exceptions.PermissionDenied(
+                    "This store is suspended. Contact support."
+                )
+            request.store = membership.store
+            request.membership = membership
+            request.store_role = membership.role
+            allowed = (
+                self.can_view_all(request)
+                if request.method in SAFE_METHODS
+                else self.can_manage_all(request)
+            )
+            if not allowed:
+                raise exceptions.PermissionDenied(
+                    "Your API key doesn't have permission for this."
+                )
+            if getattr(self, "action", None) == "me" or (
+                request.query_params.get("customer", "").strip() == "me"
+            ):
+                raise exceptions.PermissionDenied(
+                    "API keys cannot access shopper personal address endpoints."
+                )
+            return
+
         raw_store_id = request.headers.get(STORE_HEADER)
         store = None
 
@@ -213,6 +241,10 @@ class CustomerAddressViewSet(viewsets.ModelViewSet):
         Returns or creates the Customer record associated with the logged-in user in this store.
         """
         if not hasattr(request, "_user_customer"):
+            if _api_key(request) is not None:
+                raise exceptions.PermissionDenied(
+                    "API keys cannot access shopper personal address records."
+                )
             if request.user.email_verified_at is None:
                 # Customers are matched by email, so the address must be proven first;
                 # otherwise anyone could sign up with someone else's email and read their addresses.
@@ -292,6 +324,10 @@ class CustomerAddressViewSet(viewsets.ModelViewSet):
                         {"customer": "Customer does not belong to this store."}
                     )
                 services.save_address(serializer, customer=provided_customer)
+            elif _api_key(self.request) is not None:
+                raise exceptions.ValidationError(
+                    {"customer": "Customer is required when creating an address with an API key."}
+                )
             else:
                 user_cust = self.get_user_customer(self.request)
                 services.save_address(serializer, customer=user_cust)
