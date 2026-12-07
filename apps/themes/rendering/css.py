@@ -315,6 +315,10 @@ html body .site-header__nav .site-header__item.is-open>.mega-menu,
 html body .site-header__nav [data-nav-item].is-open>.mega-menu{transform:none!important;visibility:visible!important;opacity:1!important;pointer-events:auto!important}
 html body .site-header .mega-menu__mobile-head{position:sticky!important;top:0!important;display:flex!important;align-items:center!important;justify-content:space-between!important}
 html body .site-header .mega-menu__back{display:inline-flex!important}
+/* Menu button: same colour as the search / account / wishlist / cart icons next to it (they all inherit the
+   header's text colour), never a browser or store default button colour */
+html body .site-header .site-header__hamburger{color:inherit!important}
+html body .site-header .site-header__hamburger svg{stroke:currentColor!important}
 /* Footer columns: always full width, heading above its links, stacked in source order - never overlapping,
    whatever grid or flex the store's own footer.liquid put them in */
 html body .site-footer__top{display:block!important}
@@ -323,6 +327,20 @@ html body .site-footer__top>*+*{margin-top:20px!important}
 html body .site-footer .site-footer__heading{display:block!important;width:100%!important;float:none!important;order:0!important}
 html body .site-footer__panel,html body .site-footer__nav{display:block!important;width:100%!important;float:none!important;order:1!important}
 html body .site-footer__panel a,html body .site-footer__nav a{display:block!important;width:100%!important;float:none!important}
+}
+/* Narrow phones (under 400px): logo + menu button + search + account + wishlist + cart must fit in one row.
+   The icons get a little smaller, and the LOGO is the one part allowed to shrink (min-width 0), so the icon
+   group, cart included, never shrinks and never goes past the right edge */
+@media (max-width:399px){
+html body .site-header .site-header__inner{gap:4px!important}
+html body .site-header .site-header__logo{flex:0 1 auto!important;min-width:0!important;max-width:28vw!important}
+html body .site-header .site-header__logo img{max-height:36px!important}
+html body .site-header .site-header__hamburger{flex:0 0 auto!important;width:36px!important;height:36px!important}
+html body .site-header .site-header__hamburger svg{width:20px!important;height:20px!important}
+html body .site-header .site-header__actions{flex:0 0 auto!important;gap:0!important;margin-right:0!important}
+html body .site-header .site-header__search,html body .site-header .site-header__account,html body .site-header .site-header__wishlist,html body .site-header .site-header__cart{min-width:34px!important;min-height:34px!important;margin-left:0!important}
+html body .site-header :is(.site-header__search,.site-header__account,.site-header__wishlist) svg{width:18px!important;height:18px!important}
+html body .site-header .site-header__cart svg{width:22px!important;height:22px!important}
 }
 </style>""")
 

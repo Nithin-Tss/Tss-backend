@@ -1244,7 +1244,7 @@ class HeaderSyncTest(SyncedSectionMixin, APITestCase):
         values = header["values"]
         values["blocks"] = []
         _, preview = self.save_values(values, header["version"])
-        self.assertNotIn("site-header__wishlist", preview)
+        self.assertNotIn('class="site-header__wishlist"', preview)
         self.assertEqual(self.schema_of(self.code())["default"]["blocks"], [])
         self.assertNotIn('aria-label="Wishlist"', self.header_html(self.home()))
         # ... and with no menu links the automatic menu still shows
@@ -1256,6 +1256,7 @@ class HeaderSyncTest(SyncedSectionMixin, APITestCase):
         values["blocks"] = self.links(("Shop", "/collections/all")) + [
             {"type": "wishlist", "settings": {"label": "My favourites", "show_count": False}}]
         _, preview = self.save_values(values, refreshed["version"])
+        self.assertIn('class="site-header__wishlist"', preview)
         html = self.header_html(self.home())
         self.assertIn('aria-label="My favourites"', html)
         self.assertNotIn('data-wishlist-count aria-live', html)  # the count is switched off
