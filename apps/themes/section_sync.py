@@ -54,6 +54,9 @@ SYNCED_SECTIONS = {
     "header": {
         "path": "sections/header.liquid", "label": "Header", "snippet": "header",
         "originals": {
+            # updated starter whose mobile logo cannot be squeezed by the hamburger / search / cart next to it
+            "2e07ff84318dd55788829efc518ee4a3ec1974fb0cefa992ccc358407c09f4d6",  # LF
+            "03cc4dac606774c1d1e86b0dd1ecf962687d109f63e08c72b93dfaa4071649b4",  # CRLF
             # updated starter whose mega menu panel is as wide as the header (columns line up with the logo)
             "6db58b4c80ee6565b043b9382523609055289d16f9321e04f9e5a283ceac1a85",  # LF
             "ba8bb48c098eec35e7b2b21397dfbd8d63ada6784e356fffb0398313b8649d8c",  # CRLF
@@ -139,7 +142,8 @@ PATH_TO_SECTION = {spec["path"]: name for name, spec in SYNCED_FILES.items()}
 # Revision 14: untouched headers get the ShopNow-style navigation (the snippet it replaces changed too)
 # Revision 15: untouched headers get the mega menu panel that is as wide as the header
 # Revision 16: untouched footers get the block footer (menu columns, social icons, bottom strip, mobile accordion)
-ORIGINALS_REVISION = 16
+# Revision 17: untouched headers get the mobile logo fix (flex-shrink, a width cap, object-fit: contain)
+ORIGINALS_REVISION = 17
 
 
 def is_original_snippet(name, content):

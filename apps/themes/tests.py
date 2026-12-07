@@ -3513,6 +3513,60 @@ class HeaderSearchBlockPatchTest(StoreClientMixin, APITestCase):
         self.assertEqual(sync.history_of(store_theme.theme, "header"), history_before)
 
 
+class MobileHeaderFooterFixCSSTest(StoreClientMixin, APITestCase):
+    """
+    MOBILE_HEADER_FOOTER_FIX_CSS (apps/themes/rendering/css.py) is a render-time patch for the header/footer
+    on phones: it applies to every store, whatever that store's own saved header.liquid / footer.liquid looks
+    like, because it is injected into the page at render time rather than written into any store's saved
+    section data.
+    """
+
+    def setUp(self):
+        self.token, self.store = self.sign_up("mobilefix@example.com", "Mobile Fix Store")
+
+    def test_the_patch_css_reaches_the_rendered_storefront_page(self):
+        from . import rendering
+
+        response = self.client.get(f"/s/{self.store['storeSlug']}/")
+        self.assertEqual(response.status_code, 200)
+        page = response.content.decode()
+        self.assertIn(str(rendering.MOBILE_HEADER_FOOTER_FIX_CSS), page)
+        # The logo, drawer and footer fixes are all present, each still inside the one mobile media query
+        self.assertIn("@media (max-width:768px){", page)
+        self.assertIn("html body .site-header__logo{flex-shrink:0!important", page)
+        self.assertIn("html body .site-header__drawer.is-open{transform:none!important", page)
+        self.assertIn("html body .site-header__nav .site-header__item.is-open>.mega-menu", page)
+        self.assertIn("html body .site-footer__top{display:block!important}", page)
+
+    def test_the_patch_css_reaches_a_second_page_too_not_just_the_homepage(self):
+        # The header and footer render on every page, not only "index": the patch is not tied to one template
+        response = self.client.get(f"/s/{self.store['storeSlug']}/collections/all")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("html body .site-footer__top{display:block!important}", response.content.decode())
+
+    def test_the_patch_survives_a_store_s_own_customized_header_and_footer(self):
+        # A store's own saved header/footer (edited in the customizer) never overwrites this patch: it is not
+        # part of any section's saved content, so it keeps showing up after a customization like this one.
+        from .services import get_store_theme
+        from apps.tenancy.models import Store
+
+        store_theme = get_store_theme(Store.objects.get(store_id=self.store["storeId"]))
+        store_theme.custom_data = {
+            **store_theme.custom_data,
+            "sections": {
+                **store_theme.custom_data.get("sections", {}),
+                "header": {"settings": {"logo_text": "A Very Long Store Name That Could Crowd The Icons"}, "blocks": []},
+            },
+        }
+        store_theme.save(update_fields=["custom_data", "updated_at"])
+
+        response = self.client.get(f"/s/{self.store['storeSlug']}/")
+        self.assertEqual(response.status_code, 200)
+        page = response.content.decode()
+        self.assertIn("A Very Long Store Name That Could Crowd The Icons", page)
+        self.assertIn("html body .site-header__logo{flex-shrink:0!important", page)
+
+
 class StorefrontWishlistTest(StoreClientMixin, APITestCase):
     def setUp(self):
         self.token, self.store = self.sign_up("wishlist@example.com", "Wishlist Store")

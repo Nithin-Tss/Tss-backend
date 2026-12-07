@@ -47,7 +47,7 @@ from ..services import _editing_theme, get_store_theme, starter_files, synced_se
 from .blocks import SECTION_PLACEHOLDER, _CARD_BLOCKS_PATH, _build_card, _error_box, _prepare, _render_blocks, _render_custom, _render_why_sipnow, _with_card_blocks, _wrap_attrs
 from .catalog import DEFAULT_SORT, FEW_LEFT, LOAD_MORE_MAX, PAGE_SIZE, SORTS, SORT_OPTIONS, _clean_text, _few_left_at, _few_left_threshold, _filter_query, _find_collection, _match_quiz_links, _matches_filters, _product_info_html, _product_json_ld, _products, _section_products, _with_category_ids, collection_url, parse_collection_filters, product_details, product_drop
 from .content import _article_drop, _blog_drop, blog_posts, page_content
-from .css import ANIMATION_JS, BLOCKS_JS, CONTENT_MOBILE_CSS, CUSTOM_CSS, FALLBACK_INDEX, PRODUCT_INFO_JS, SEARCH_JS, SECTION_CSS, TYPE_CSS, WISHLIST_PREVIEW_JS, WISHLIST_SAMPLE_CSS, _FAVICON_URL, _collect_fonts, _section_css, _stock_config_script, _theme_button, _without_card_element, google_fonts_link, store_custom_css, text_attrs, theme_css
+from .css import ANIMATION_JS, BLOCKS_JS, CONTENT_MOBILE_CSS, CUSTOM_CSS, FALLBACK_INDEX, MOBILE_HEADER_FOOTER_FIX_CSS, PRODUCT_INFO_JS, SEARCH_JS, SECTION_CSS, TYPE_CSS, WISHLIST_PREVIEW_JS, WISHLIST_SAMPLE_CSS, _FAVICON_URL, _collect_fonts, _section_css, _stock_config_script, _theme_button, _without_card_element, google_fonts_link, store_custom_css, text_attrs, theme_css
 from .customer import _STORE_COUNTRY_BY_CURRENCY, _customer_drop, _sample_customer_drop, _with_customer_link, _with_guest_cart_link
 from .engine import _env_key, _environment, _fill_slots, _synced_html, _template_slots, customer_auth_content
 from .nav import STOCK_JS, _menu_lines, _nav, currency_symbol, dead_menu_urls, layout_data, navbar_menu_links, shop_api_url, shop_url
@@ -456,6 +456,9 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
     html.append(CUSTOM_CSS)
     if page != "checkout":
         html.append(store_custom_css(settings))
+    # Last of the head styles, so its !important declarations beat a store's own header/footer CSS regardless
+    # of where in the document that CSS sits (see MOBILE_HEADER_FOOTER_FIX_CSS)
+    html.append(MOBILE_HEADER_FOOTER_FIX_CSS)
     page_styles = len(html)
 
     spans = {}  # section id -> its part of `html` (to put it in its slot)

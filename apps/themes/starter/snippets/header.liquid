@@ -636,9 +636,20 @@
         padding-top: 0;
         padding-bottom: 0;
       }
+      body .site-header .site-header__logo {
+        flex-shrink: 0;
+        max-width: 60%;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
       body .site-header .site-header__logo img {
+        display: block;
+        flex-shrink: 0;
         height: var(--logo-height-mobile, 42px) !important;
         width: auto;
+        max-width: 100%;
+        object-fit: contain;
       }
       body .site-header .site-header__hamburger {
         display: inline-flex;
