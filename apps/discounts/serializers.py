@@ -119,7 +119,7 @@ class DiscountSerializer(StoreScopedSerializerMixin, serializers.ModelSerializer
         return data
 
 
-class CheckItemSerializer(serializers.Serializer):
+class CheckItemSerializer(StoreScopedSerializerMixin, serializers.Serializer):
     product_id = serializers.PrimaryKeyRelatedField(queryset=Product.objects.all(), source="product")
     quantity = serializers.IntegerField(min_value=1)
 
