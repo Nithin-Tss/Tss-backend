@@ -52,6 +52,7 @@ from .css import (
     SECTION_CSS,
     _build_content_mobile_css,
     CONTENT_MOBILE_CSS,
+    MOBILE_HEADER_FOOTER_FIX_CSS,
     FONT_BY_KEY,
     TYPE_CSS,
     SHADOWS,

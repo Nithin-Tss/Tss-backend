@@ -197,7 +197,7 @@
 {%- if s.accordion_mobile != false -%}
 <script>
   (function () {
-    var query = window.matchMedia('(max-width: 640px)');
+    var query = window.matchMedia('(max-width: 768px)');
     var chevron = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"/></svg>';
     document.querySelectorAll('footer.site-footer[data-accordion="true"]').forEach(function (footer) {
       if (footer.sfReady) return;
@@ -283,7 +283,7 @@
     .site-footer .site-footer__top, .site-footer .site-footer__top[data-wide-first="true"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .site-footer__top > .site-footer__brand, .site-footer__top > .site-footer__about { grid-column: 1 / -1; }
   }
-  @media (max-width: 640px) {
+  @media (max-width: 768px) {
     .site-footer .site-footer__top, .site-footer .site-footer__top[data-wide-first="true"] { grid-template-columns: minmax(0, 1fr); gap: 20px; }
     .site-footer[data-accordion="true"] .site-footer__top { gap: 0; }
     .site-footer[data-accordion="true"] .site-footer__col[data-footer-col] { border-top: 1px solid var(--line); }

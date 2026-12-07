@@ -291,6 +291,42 @@ html.cart-open{overflow:hidden}
 </style>""")
 
 
+# A render-time patch for the header/footer on phones, for every store, whatever its own saved header.liquid /
+# footer.liquid looks like (no two of them match, and none match the starter - see apps/themes/starter). It never
+# touches a store's saved section data, so nothing here can conflict with a store owner's own customization; it only
+# forces the outcome on screens up to 768px, where the starter's own header already switches to its drawer.
+# !important, on every declaration: a store's own header/footer CSS reaches for !important too (see the starter's
+# own "height: var(--logo-height-mobile, 42px) !important"), and !important always wins over a plain declaration
+# regardless of specificity or source order, so this patch needs it to have any effect on such a store.
+# Each selector also starts with "html body" (one element more than the "body .site-header ..." /
+# "body .site-footer ..." selectors every known header.liquid and footer.liquid use), so where a store's own rule
+# is !important too, this patch's extra specificity still wins the tie-break.
+MOBILE_HEADER_FOOTER_FIX_CSS = Markup("""<style>
+@media (max-width:768px){
+/* Logo: never lets a long store name or an oversized image squeeze the hamburger / search / cart next to it */
+html body .site-header__logo{flex-shrink:0!important;max-width:60vw!important;overflow:hidden!important;white-space:nowrap!important;text-overflow:ellipsis!important}
+html body .site-header__logo img{display:block!important;flex-shrink:0!important;width:auto!important;max-width:100%!important;max-height:48px!important;height:auto!important;object-fit:contain!important}
+/* Mobile nav drawer: open state actually ends up shown (transform none / visible), even if a store's own CSS
+   never got an "is-open" rule of its own */
+html body .site-header__drawer{overflow:hidden!important}
+html body .site-header__drawer.is-open{transform:none!important;visibility:visible!important}
+html body .site-header__drawer-head{position:sticky!important;top:0!important;z-index:2!important;display:flex!important;align-items:center!important;justify-content:space-between!important}
+html body .site-header__nav .site-header__item.is-open>.mega-menu,
+html body .site-header__nav [data-nav-item].is-open>.mega-menu{transform:none!important;visibility:visible!important;opacity:1!important;pointer-events:auto!important}
+html body .site-header .mega-menu__mobile-head{position:sticky!important;top:0!important;display:flex!important;align-items:center!important;justify-content:space-between!important}
+html body .site-header .mega-menu__back{display:inline-flex!important}
+/* Footer columns: always full width, heading above its links, stacked in source order - never overlapping,
+   whatever grid or flex the store's own footer.liquid put them in */
+html body .site-footer__top{display:block!important}
+html body .site-footer__top>*{width:100%!important;max-width:100%!important;margin-left:0!important;margin-right:0!important;grid-column:auto!important;float:none!important;position:static!important}
+html body .site-footer__top>*+*{margin-top:20px!important}
+html body .site-footer .site-footer__heading{display:block!important;width:100%!important;float:none!important;order:0!important}
+html body .site-footer__panel,html body .site-footer__nav{display:block!important;width:100%!important;float:none!important;order:1!important}
+html body .site-footer__panel a,html body .site-footer__nav a{display:block!important;width:100%!important;float:none!important}
+}
+</style>""")
+
+
 def _build_content_mobile_css():
     """
     Page and blog content (main-page's .page__body and main-article's .article__body) on phones, whatever the owner
