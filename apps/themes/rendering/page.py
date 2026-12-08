@@ -64,7 +64,7 @@ def render_page(*args, **kwargs):
 
 def _render_page(store, page, product=None, collection=None, custom_data=None, editor=False, only_section=None,
                  sort=DEFAULT_SORT, page_number=1, article=None, blog_filter=None, request=None,
-                 wishlist_page_ids=None, wishlist_products=None, wishlist_samples=False, page_handle=None, cart_page=False, cart_id=None,
+                 wishlist_page_ids=None, wishlist_products=None, wishlist_samples=False, page_handle=None, cart_page=False, cart_id=None, preview_request=None,
                  filters=None, customer_page=None, customer=None, customer_user=None,
                  auth_error=None, auth_success=None, order_completed=False, order=None):
     """
@@ -132,7 +132,14 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
     # The customizer's preview has no shopper request but does have the preview cart id: its header count and
     # hearts then show that cart's real list, as the live store does (not an always-empty one)
     if request is not None or (editor and cart_id):
-        stored_ids = cart_data.get_wishlist(store, request, cart_session)
+        # /wishlist/ identifies the shopper without the customer, so hearts saved as a guest can be under another
+        # id than the cart's: move them to the customer first, so this page counts what /wishlist/ shows.
+        # cart_session is still read below: it binds the customer to the id this page's hearts send.
+        if customer is not None:
+            wishlist_session = cart_data.session_for_page(store, request)[0]
+            cart_data.migrate_guest_wishlist(store, request, wishlist_session, customer)
+        # preview_request: the customizer's own request, so every preview page looks the list up as its Wishlist page does
+        stored_ids = cart_data.get_wishlist(store, request or preview_request, cart_session)
         if isinstance(stored_ids, list):
             for value in stored_ids:
                 try:
@@ -144,7 +151,7 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
         # What was saved stays saved: only entries that are not ids at all, or repeated, are tidied away. A product
         # that is not for sale right now is left out of what is shown and counted, and is back when it is for sale.
         if wishlist_ids != stored_ids:
-            cart_data.put_wishlist(store, request, cart_session, wishlist_ids)
+            cart_data.put_wishlist(store, request or preview_request, cart_session, wishlist_ids)
         available_ids = set(
             str(product_id)
             for product_id in published_products(store).filter(pk__in=wishlist_ids).values_list("pk", flat=True)

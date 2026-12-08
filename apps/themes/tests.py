@@ -10266,3 +10266,107 @@ class ThemeCssTenantIsolationTest(RbacTestBase):
             self.assertEqual(r.status_code, 405, method)
 
 
+
+
+class WishlistBadgeMatchesTest(StoreClientMixin, APITestCase):
+    """The header badge on Home shows the same number as on /wishlist/, for the same visitor."""
+
+    def setUp(self):
+        self.token, self.store = self.sign_up("badge@example.com", "Chegondis Store")
+        self.install_app("wishlist")
+        self.products = [self.ok("post", "/api/v1/catalog/products/", {
+            "title": title, "sku": title, "status": "active", "price": "5.00",
+        }, expect=201)["id"] for title in ("Mug", "Cup")]
+        self.base = f"/s/{self.store['storeSlug']}"
+
+    def save_as_guest(self, product_id, cart_id):
+        response = self.client.post(
+            f"/api/v1/storefront/{self.store['storeSlug']}/wishlist/items/",
+            {"action": "add", "product_id": product_id, "cart": cart_id}, HTTP_ACCEPT="application/json")
+        self.assertEqual(response.status_code, 200)
+
+    def badge(self, path):
+        import re
+
+        response = self.client.get(f"{self.base}{path}")
+        self.assertEqual(response.status_code, 200)
+        return int(re.search(r'data-wishlist-count aria-live="polite">(\d+)</span>', response.content.decode()).group(1))
+
+    def test_signed_in_customer(self):
+        from django.contrib.auth import get_user_model
+
+        from apps.commerce import services
+        from apps.commerce.models import Cart
+        from apps.customers.models import Customer
+        from apps.wishlist.models import Wishlist, WishlistItem
+
+        from . import cart as cart_data
+        from .views import customer_cookie_name, customer_link_token
+
+        self.assertEqual(self.store["storeSlug"], "chegondis-store")
+        store_id = self.store["storeId"]
+        user = get_user_model().objects.create_user(email="shopper@example.com", password="Shop-pass-12345")
+        customer = Customer.objects.create(store_id=store_id, email=user.email)
+        wishlist = Wishlist.objects.create(store_id=store_id, customer=customer, name="Wishlist")
+        WishlistItem.objects.create(wishlist=wishlist, product_id=self.products[0])
+        # The second heart was saved before signing in, under an id that is not the customer's cart's
+        self.save_as_guest(self.products[1], "a" * 32)
+        Cart.objects.create(store_id=store_id, customer=customer, session_id="b" * 32, status=services.CART_OPEN)
+        store = Wishlist.objects.get(pk=wishlist.pk).store
+        self.client.cookies[cart_data.cookie_name(store)] = "a" * 32
+        self.client.cookies[customer_cookie_name(store)] = customer_link_token(store, user)
+
+        home = self.badge("/")  # Home first: it must not depend on /wishlist/ having been opened
+        self.assertEqual((home, self.badge("/wishlist/")), (2, 2))
+
+    def test_guest(self):
+        self.assertEqual((self.badge("/"), self.badge("/wishlist/")), (0, 0))
+        cart_id = self.client.cookies[f"tss_cart_{self.store['storeSlug']}"].value
+        self.save_as_guest(self.products[0], cart_id)
+        self.assertEqual((self.badge("/"), self.badge("/wishlist/")), (1, 1))
+
+    def test_guest_with_an_unpublished_product(self):
+        self.badge("/")
+        cart_id = self.client.cookies[f"tss_cart_{self.store['storeSlug']}"].value
+        for product_id in self.products:
+            self.save_as_guest(product_id, cart_id)
+        self.assertEqual((self.badge("/"), self.badge("/wishlist/")), (2, 2))
+        self.ok("patch", f"/api/v1/catalog/products/{self.products[1]}/", {"status": "draft"})
+        self.assertEqual((self.badge("/"), self.badge("/wishlist/")), (1, 1))
+        html = self.client.get(f"{self.base}/wishlist/").content.decode()
+        grid = html[html.index('class="wishlist-page__grid"'):]
+        self.assertIn("Mug", grid)
+        self.assertNotIn(self.products[1], grid)  # the draft is not among the items shown
+
+    def test_customizer_preview(self):
+        import re
+
+        from django.contrib.auth import get_user_model
+
+        from apps.customers.models import Customer
+        from apps.tenancy.models import Store
+        from apps.wishlist.models import Wishlist, WishlistItem
+
+        from .views import customer_cookie_name, customer_link_token
+
+        store = Store.objects.get(pk=self.store["storeId"])
+        user = get_user_model().objects.create_user(email="shopper@example.com", password="Shop-pass-12345")
+        customer = Customer.objects.create(store=store, email=user.email)
+        wishlist = Wishlist.objects.create(store=store, customer=customer, name="Wishlist")
+        WishlistItem.objects.create(wishlist=wishlist, product_id=self.products[0])
+        data = self.ok("get", "/api/v1/themes/settings/")
+
+        def badges():
+            found = []
+            for page in ("index", "wishlist"):
+                html = self.ok("post", f"/api/v1/themes/preview/?page={page}", data)["html"]
+                found.append(int(re.search(r'data-wishlist-count aria-live="polite">(\d+)</span>', html).group(1)))
+            return tuple(found)
+
+        self.assertEqual(badges(), (0, 0))
+        # The browser also holds a shopper's sign-in for this store
+        self.client.cookies[customer_cookie_name(store)] = customer_link_token(store, user)
+        self.assertEqual(badges(), (1, 1))
+        # Without the cookie, the preview's id is still linked to that customer
+        del self.client.cookies[customer_cookie_name(store)]
+        self.assertEqual(badges(), (1, 1))

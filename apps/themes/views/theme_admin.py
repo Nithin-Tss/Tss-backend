@@ -649,14 +649,14 @@ class ThemePreviewView(StoreThemeView):
         if section_id:
             try:
                 html = render_page(request.store, page, custom_data=clean, editor=True, only_section=section_id,
-                                   cart_id=cart_data.preview_id(request.store, request.user), **target)
+                                   cart_id=cart_data.preview_id(request.store, request.user), preview_request=request, **target)
             except LiquidError as error:
                 html = f"<pre style='padding:24px;color:#b42318'>Liquid error: {escape(str(error))}</pre>"
             return Response({"html": html, "fonts": google_fonts_link(_collect_fonts(resolve(clean)))})
 
         try:
             html = render_page(request.store, page, custom_data=clean, editor=True,
-                               cart_id=cart_data.preview_id(request.store, request.user), **target)
+                               cart_id=cart_data.preview_id(request.store, request.user), preview_request=request, **target)
         except LiquidError as error:
             html = f"<pre style='padding:24px;color:#b42318'>Liquid error: {escape(str(error))}</pre>"
 
