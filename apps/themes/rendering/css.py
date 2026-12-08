@@ -238,7 +238,7 @@ html.cart-open{overflow:hidden}
 .cart-drawer__panel{position:absolute;top:0;right:0;bottom:0;width:min(420px,100%);display:flex;flex-direction:column;background:var(--bg);color:var(--text);box-shadow:-8px 0 30px rgba(0,0,0,.18)}
 .cart-drawer__head{display:flex;align-items:center;justify-content:space-between;padding:18px 20px;border-bottom:1px solid var(--line)}
 .cart-drawer__head h2{margin:0;font-size:20px}
-.cart-drawer__close{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border:0;background:none;color:inherit;cursor:pointer;border-radius:50%}
+.cart-drawer__close{display:inline-flex;flex:none;align-items:center;justify-content:center;width:36px;height:36px;padding:0;position:relative;z-index:10;border:1px solid #9ca3af;background:#f3f4f6;color:#111827;box-shadow:0 1px 4px rgba(0,0,0,.2);cursor:pointer;border-radius:50%}
 .cart-drawer__close svg,.cart-line__remove svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .cart-drawer__body{flex:1;overflow-y:auto;padding:0 20px 20px}
 .cart-line{display:grid;grid-template-columns:72px 1fr auto;gap:14px;padding:16px 0;border-bottom:1px solid var(--line)}
@@ -302,6 +302,10 @@ html.cart-open{overflow:hidden}
 # "body .site-footer ..." selectors every known header.liquid and footer.liquid use), so where a store's own rule
 # is !important too, this patch's extra specificity still wins the tie-break.
 MOBILE_HEADER_FOOTER_FIX_CSS = Markup("""<style>
+/* The cart drawer sits inside .site-header__actions and focuses its close button on opening, so a store's
+   "header icon button:focus" colours (white, for a dark header) would hide the X on the drawer */
+html body .cart-drawer .cart-drawer__head button.cart-drawer__close.cart-drawer__close{color:#111827!important;background:#f3f4f6!important;box-shadow:0 1px 4px rgba(0,0,0,.2)!important}
+html body .cart-drawer .cart-drawer__head button.cart-drawer__close.cart-drawer__close svg{stroke:currentColor!important}
 @media (max-width:768px){
 /* Logo: never lets a long store name or an oversized image squeeze the hamburger / search / cart next to it */
 html body .site-header__logo{flex-shrink:0!important;max-width:60vw!important;overflow:hidden!important;white-space:nowrap!important;text-overflow:ellipsis!important}
