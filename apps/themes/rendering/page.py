@@ -669,10 +669,7 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
             "{% render 'cart', mode: 'page', cart: cart, settings: cart_opts, session: cart_session %}"
         ).render(**{**common, "cart": cart_lines, "cart_opts": cart_opts})
         content = Markup("".join((
-            str(theme_css(settings, tokens)),
-            str(SECTION_CSS),
-            str(TYPE_CSS),
-            str(CUSTOM_CSS),
+            "\n".join(html[:page_styles]),
             (f'<div data-tss-section="page-snippet" data-tss-fixed data-tss-label="Cart">{cart_content}</div>'
              if editor else str(cart_content)),
         )))
@@ -711,10 +708,7 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
                         '<p class="wishlist-page__sample-note" style="margin:0 0 12px;color:var(--muted)">'
                         'Sample products (preview only)</p><div class="wishlist-page__grid wishlist-page__grid--sample">', 1))
         content = Markup("".join((
-            str(theme_css(settings, tokens)),
-            str(SECTION_CSS),
-            str(TYPE_CSS),
-            str(CUSTOM_CSS),
+            "\n".join(html[:page_styles]),
             (f'<div data-tss-section="page-snippet" data-tss-fixed data-tss-label="Wishlist">{wishlist_content}</div>'
              if editor else str(wishlist_content)),
         )))
@@ -740,10 +734,7 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
             cust_content = customer_auth_content(cust_content, customer_page, cart_session=cart_session)
 
         content = Markup("".join((
-            str(theme_css(settings, tokens)),
-            str(SECTION_CSS),
-            str(TYPE_CSS),
-            str(CUSTOM_CSS),
+            "\n".join(html[:page_styles]),
             cust_content,
         )))
 

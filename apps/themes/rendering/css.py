@@ -333,7 +333,7 @@ html body .site-footer__panel a,html body .site-footer__nav a{display:block!impo
    group, cart included, never shrinks and never goes past the right edge */
 @media (max-width:399px){
 html body .site-header .site-header__inner{gap:4px!important}
-html body .site-header .site-header__logo{flex:0 1 auto!important;min-width:0!important;max-width:28vw!important}
+html body .site-header .site-header__logo{flex:0 1 auto!important;min-width:36px!important;max-width:28vw!important}
 html body .site-header .site-header__logo img{max-height:36px!important}
 html body .site-header .site-header__hamburger{flex:0 0 auto!important;width:36px!important;height:36px!important}
 html body .site-header .site-header__hamburger svg{width:20px!important;height:20px!important}
