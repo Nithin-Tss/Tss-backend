@@ -570,7 +570,7 @@ def _render_page(store, page, product=None, collection=None, custom_data=None, e
                 card_at = next(((i, b) for i, b in enumerate(all_blocks) if b["type"] == "card_layout"), None)
                 # Whether snippets/product-card.liquid was edited does not matter (_with_card_blocks).
                 if card_at and "section.card" in (files.get(path) or "") and _CARD_BLOCKS_PATH in files:
-                    section["card"] = _build_card(section_id, card_at[0], card_at[1], editor)
+                    section["card"] = _build_card(section_id, card_at[0], card_at[1], editor, section["settings"])
                     section["cart_icon"] = None
                     section["wishlist_heart"] = None
                 else:

@@ -244,8 +244,8 @@ def _product_list_settings(layout, limit, heading):
         "card_background": _opt("style", "color_optional", "Card background", ""),
         "card_border": _opt("style", "checkbox", "Card border", False),
         "card_hover": _choice(
-            "style", "Card hover effect", ["none", "lift", "zoom"], "zoom", ui="segmented",
-            labels={"zoom": "Zoom image"},
+            "style", "Card hover effect", ["none", "zoom", "lift", "shadow"], "zoom", ui="segmented",
+            labels={"zoom": "Zoom"},
         ),
         **common_settings(),
     }
@@ -328,7 +328,7 @@ SECTIONS["main-collection"]["settings"] = {
     "card_background": _opt("style", "color_optional", "Card background", ""),
     "card_border": _opt("style", "checkbox", "Card border", False),
     "card_hover": _choice(
-        "style", "Card hover effect", ["none", "lift", "zoom"], "zoom", ui="segmented",
+        "style", "Card hover effect", ["none", "zoom", "lift", "shadow"], "zoom", ui="segmented",
         labels={"zoom": "Zoom image"},
     ),
     **common_settings(),
@@ -371,3 +371,61 @@ SECTIONS["main-product"]["settings"] = {
     **common_settings(),
 }
 
+
+def _card_style_settings():
+    """
+    The "Product card" sidebar's style options, kept on the section so every card in it changes together. The
+    defaults ("", the "auto" number, False) add no CSS, so a section saved before these existed looks the same.
+    Their group is not one of the section panel's, which leaves them to the card sidebar.
+    """
+    def number(label, low, high, default=0, unit="px", step=1):
+        return _opt("card_style", "range", label, default, min=low, max=high, step=step, unit=unit, auto=True)
+
+    def choice(label, labels):
+        return _choice("card_style", label, ["", *labels], "", ui="segmented", labels={"": "Theme", **labels})
+
+    def color(label):
+        return _opt("card_style", "color_optional", label, "")
+
+    align = {"left": "Left", "center": "Center", "right": "Right"}
+    settings = {
+        "cs_columns_tablet": number("Columns (tablet)", 0, 6, unit=""),
+        "cs_align": choice("Alignment", align),
+        "cs_max_width": number("Max width", 0, 1600, step=20),
+        "cs_border_width": number("Border width", -1, 8, -1),
+        "cs_border_color": color("Border colour"),
+        "cs_radius": number("Corner radius", -1, 40, -1),
+        "cs_padding": number("Padding", -1, 40, -1),
+        "cs_shadow": choice("Shadow", {"none": "None", "soft": "Soft", "medium": "Medium"}),
+        "cs_card_width": number("Card width", 0, 480),
+        "cs_image_ratio": choice("Image ratio", {"square": "Square", "4x5": "4:5", "3x4": "3:4"}),
+        "cs_image_fit": choice("Image fit", {"cover": "Fill", "contain": "Fit"}),
+    }
+    for part, name in (("title", "Title"), ("price", "Price"), ("compare", "Compare price")):
+        settings.update({
+            f"cs_{part}_color": color(f"{name} colour"),
+            f"cs_{part}_size": number(f"{name} size", 0, 48),
+            f"cs_{part}_weight": choice(f"{name} weight", {"400": "400", "500": "500", "600": "600", "700": "700"}),
+            f"cs_{part}_align": choice(f"{name} alignment", align),
+        })
+    settings.update({
+        "cs_button_style": choice("Button style", {"filled": "Filled", "outline": "Outline"}),
+        "cs_button_color": color("Button colour"),
+        "cs_button_text_color": color("Button text colour"),
+        "cs_button_radius": number("Button radius", -1, 40, -1),
+        "cs_button_full": _opt("card_style", "checkbox", "Full-width button", False),
+        "cs_badge_position": _choice(
+            "card_style", "Badge position", ["", "top-left", "top-right", "bottom-left", "bottom-right"], "",
+            labels={"": "Theme"},
+        ),
+        "cs_badge_color": color("Badge colour"),
+        "cs_badge_size": number("Badge text size", 0, 24),
+        "cs_heart_position": choice("Heart position", {"top-left": "Left", "top-right": "Right"}),
+        "cs_heart_color": color("Heart colour"),
+        "cs_heart_size": number("Heart size", 0, 56),
+    })
+    return settings
+
+
+for _type in ("product-grid", "product-carousel", "main-collection", "promotions"):
+    SECTIONS[_type]["settings"] = {**SECTIONS[_type]["settings"], **_card_style_settings()}

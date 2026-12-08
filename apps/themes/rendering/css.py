@@ -849,6 +849,145 @@ def _card_css(uid, children):
     return "".join(rules)
 
 
+CARD_STYLE_SHADOWS = {"none": "none", "soft": "0 2px 8px rgba(0,0,0,.08)", "medium": "0 6px 18px rgba(0,0,0,.16)"}
+
+
+CARD_STYLE_RATIOS = {"square": "1", "4x5": "4/5", "3x4": "3/4"}
+
+
+def _card_style_css(uid, settings):
+    """
+    The section's card styles (the "cs_" settings of the Product card sidebar) as CSS, scoped to that section's
+    cards and the grid that holds them. An option left at its default adds nothing.
+    """
+    shell = f'body [data-pcb="{uid}"]'
+    card = f"{shell} .product-card.product-card"
+    grid = f'body :is(.product-list__grid,.product-list__track):has([data-pcb="{uid}"])'
+    rules = []
+
+    # Values are checked again here: they go into a <style> tag
+    def num(key, low=1):
+        value = settings.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= low else None
+
+    def color(key):
+        value = settings.get(key)
+        return value if isinstance(value, str) and _HEX_COLOR.match(value) else ""
+
+    def add(selector, *declarations):
+        decl = ";".join(d for d in declarations if d)
+        if decl:
+            rules.append(f"{selector}{{{decl}}}")
+
+    # Grid
+    tablet = num("cs_columns_tablet")
+    if tablet:
+        gap = "var(--gap,8px)"
+        rules.append(
+            f"@media (min-width:601px) and (max-width:899px){{{grid}{{grid-template-columns:repeat({tablet},minmax(0,1fr))}}"
+            f"{grid}.product-list__track{{grid-template-columns:none;"
+            f"grid-auto-columns:calc((100% - {tablet - 1} * {gap}) / {tablet})}}}}"
+        )
+    margin = {"left": "0 auto", "right": "auto 0"}.get(settings.get("cs_align"), "auto")
+    if num("cs_max_width"):
+        add(grid, f"max-width:{num('cs_max_width')}px", f"margin-inline:{margin}")
+    if num("cs_card_width"):
+        add(shell, f"max-width:{num('cs_card_width')}px", f"margin-inline:{margin}")
+    elif settings.get("cs_align") in CARD_ALIGN:
+        add(shell, f"margin-inline:{margin}")
+
+    # Card
+    width, border_color = num("cs_border_width", 0), color("cs_border_color")
+    if width is not None:
+        add(card, f"border:{width}px solid {border_color or 'var(--line,#ddd)'}")
+    elif border_color:
+        add(card, "border-style:solid", f"border-color:{border_color}")
+    if border_color:
+        add(f"{card}:hover", f"border-color:{border_color}")
+    if num("cs_radius", 0) is not None:
+        add(card, f"border-radius:{num('cs_radius', 0)}px")
+    if num("cs_padding", 0) is not None:
+        add(shell, f"--card-padding:{num('cs_padding', 0)}px")  # the heart and cart icon follow it
+        add(card, f"padding:{num('cs_padding', 0)}px")
+    shadow = CARD_STYLE_SHADOWS.get(settings.get("cs_shadow"))
+    if shadow:
+        add(f"{card},{card}:hover", f"box-shadow:{shadow}")
+    if settings.get("card_hover") == "shadow":
+        add(f"{card}:hover", "box-shadow:0 10px 24px rgba(0,0,0,.18)")
+        add(f"{card}:hover .product-card__media img", "transform:none")
+    ratio = CARD_STYLE_RATIOS.get(settings.get("cs_image_ratio"))
+    if ratio:
+        add(f"{card} .product-card__media", f"aspect-ratio:{ratio}")
+        add(f"{shell} .product-card__cart-area", f"aspect-ratio:{ratio}")
+    if settings.get("cs_image_fit") in ("cover", "contain"):
+        add(f"{card} .product-card__media img", f"object-fit:{settings['cs_image_fit']}")
+
+    # Typography
+    for part, selector in (
+        ("title", ".product-card__title"),
+        ("price", ".price:not(.price--compare,.price--muted)"),
+        ("compare", ".price.price--compare"),
+    ):
+        size, weight, align = num(f"cs_{part}_size"), settings.get(f"cs_{part}_weight"), settings.get(f"cs_{part}_align")
+        add(
+            f"{card} {selector}",
+            f"color:{color(f'cs_{part}_color')}" if color(f"cs_{part}_color") else "",
+            f"font-size:{size}px" if size else "",
+            f"font-weight:{weight}" if weight in ("400", "500", "600", "700") else "",
+            f"text-align:{align};align-self:stretch" if align in CARD_ALIGN else "",
+        )
+
+    # Button
+    fill, text = color("cs_button_color"), color("cs_button_text_color")
+    button = []
+    if settings.get("cs_button_style") == "outline":
+        button += ["background:transparent", f"border:1px solid {fill or 'currentColor'}"]
+        text = text or fill
+    elif settings.get("cs_button_style") == "filled":
+        button += [f"background:{fill or 'var(--accent)'}", f"border:1px solid {fill or 'var(--accent)'}"]
+        text = text or "var(--bg)"
+    elif fill:
+        button += [f"background:{fill}", f"border-color:{fill}"]
+    if text:
+        button.append(f"color:{text}")
+    if num("cs_button_radius", 0) is not None:
+        button.append(f"border-radius:{num('cs_button_radius', 0)}px")
+    if settings.get("cs_button_full") is True:
+        button.append("align-self:stretch;width:100%;max-width:none;justify-content:center;text-align:center")
+    add(f"{card} .product-card__cta", *button)
+
+    # Badges (the sale ribbon too)
+    badges = f"{card} .product-card__badge,{card} .product-card__ribbon"
+    if color("cs_badge_color"):
+        add(badges, f"background:{color('cs_badge_color')}")
+    if num("cs_badge_size"):
+        add(badges, f"font-size:{num('cs_badge_size')}px")
+    position = settings.get("cs_badge_position")
+    if position in ("top-left", "top-right", "bottom-left", "bottom-right"):
+        edge, side = position.split("-")
+        other_edge, other_side = "bottom" if edge == "top" else "top", "right" if side == "left" else "left"
+        place = f"{other_edge}:auto;{side}:10px;{other_side}:auto;transform:none"
+        items = "flex-start" if side == "left" else "flex-end"
+        add(f"{card} .product-card__badges", f"{edge}:10px", place, f"align-items:{items}")
+        # A set position draws the diagonal sale ribbon as a flat label, with the other badges beside it
+        add(f"{card} .product-card__ribbon", f"{edge}:10px", place, "width:auto;padding:3px 10px;border-radius:999px")
+        add(f"{card} .product-card__ribbon~.product-card__badges", f"{edge}:42px")
+
+    # Wishlist heart
+    heart = settings.get("cs_heart_position")
+    if heart in ("top-left", "top-right"):
+        side = heart.split("-")[1]
+        other = "right" if side == "left" else "left"
+        add(f"{shell} .product-card__wishlist-form", f"{side}:calc(var(--card-padding,16px) + 9px)", f"{other}:auto")
+    if color("cs_heart_color"):
+        add(f"{shell} .product-card__wishlist-add", f"color:{color('cs_heart_color')}")
+    size = num("cs_heart_size")
+    if size:
+        add(f"{shell} .product-card__wishlist-add", f"width:{size}px;height:{size}px;min-width:0;min-height:0;padding:0")
+        add(f"{shell} .product-card__wishlist-add svg", f"width:{size // 2}px;height:{size // 2}px")
+    return "".join(rules)
+
+
 def _panel_css(settings):
     """
     Theme settings panel: palette, typography and button-state values as (:root variables, rules).

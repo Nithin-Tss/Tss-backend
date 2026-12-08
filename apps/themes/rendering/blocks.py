@@ -44,10 +44,10 @@ from ..models import BlogPost, Menu, StorePage, ThemeFile, UrlRedirect
 from ..services import _editing_theme, get_store_theme, starter_files, synced_section, theme_files
 
 from .catalog import _chosen_products, collection_url
-from .css import TEXT_SHADOWS, _card_css, _font_stack, _section_css, button_attrs, google_fonts_link, text_attrs
+from .css import TEXT_SHADOWS, _card_css, _card_style_css, _font_stack, _section_css, button_attrs, google_fonts_link, text_attrs
 
 
-def _build_card(section_id, index, block, editor=False):
+def _build_card(section_id, index, block, editor=False, settings=None):
     """
     What the section's templates get as `section.card`: the visible parts of its "Product card" block, ready for
     snippets/product-card-blocks.liquid, and the section's card CSS. `index` is the block's place in the section's
@@ -80,7 +80,8 @@ def _build_card(section_id, index, block, editor=False):
         "marks": {c["type"]: mark(f"{index}.{c['index']}", c["type"]) for c in parts},
         "has_cart": first("card_cart_icon") is not None,
         "has_wishlist": first("card_wishlist") is not None,
-        "css": Markup(_card_css(uid, parts)),
+        # The section's own card styles come after the parts', so they win where both set the same thing
+        "css": Markup(_card_css(uid, parts) + _card_style_css(uid, settings or {})),
     }
 
 
