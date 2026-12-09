@@ -242,8 +242,12 @@ DEFAULT_TREE_CUTOFF = datetime(2026, 11, 11, tzinfo=dt_timezone(timedelta(hours=
 
 # Cache (Redis)
 # Set REDIS_URL (e.g. redis://127.0.0.1:6379/1) to share one cache between all gunicorn workers.
-# Without it Django falls back to a per-process in-memory cache, so nothing breaks if Redis is missing.
-# Also backs the DRF throttles above (sign-in / email limits), which need a shared cache to be accurate.
+# Also backs the DRF throttles above (sign-in / email limits), which need a shared cache to be accurate:
+# per-process in-memory caching makes those limits inaccurate across workers, so Redis is required
+# whenever DEBUG is off rather than silently falling back.
+if not os.getenv('REDIS_URL') and not DEBUG:
+    raise ImproperlyConfigured('Set REDIS_URL before running with DEBUG off.')
+
 if os.getenv('REDIS_URL'):
     CACHES = {
         'default': {
