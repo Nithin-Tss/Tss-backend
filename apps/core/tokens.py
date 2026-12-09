@@ -26,6 +26,7 @@ from importlib import import_module
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.sessions.backends.base import UpdateError
 from django.db import transaction
 from django.utils.crypto import constant_time_compare
 from rest_framework import exceptions
@@ -165,7 +166,13 @@ def refresh_tokens(raw_refresh):
             raise expired
 
         if constant_time_compare(session.get(SESSION_REFRESH_JTI, ""), old["jti"]):
-            return issue_tokens(user, remember_me=bool(old.get(REMEMBER_CLAIM)), session=session)
+            try:
+                return issue_tokens(user, remember_me=bool(old.get(REMEMBER_CLAIM)), session=session)
+            except UpdateError:
+                # cached_db served a session that still looks live from cache, but its
+                # row is already gone from the DB (ended elsewhere - logout, reuse
+                # detection, expiry cleanup). Nothing to rotate; it's just signed out.
+                raise expired
 
         # Replay of the token that was just replaced (two tabs, or a lost response):
         # hand back the pair already issued instead of ending the sign-in.
