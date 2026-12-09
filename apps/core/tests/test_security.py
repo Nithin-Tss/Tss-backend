@@ -31,6 +31,7 @@ from rest_framework.test import APIClient, APITestCase
 
 from django.utils import timezone
 
+from apps.ai_assistant.models import AiPageDraft, Conversation
 from apps.audit.models import AuditLog
 from apps.catalog.models import Catalogue, Category, Collection, Product, ProductVariant
 from apps.commerce.models import Cart, Checkout
@@ -847,6 +848,89 @@ class CrossStoreAPIViewTest(StoreClientMixin, APITestCase):
 
         self.delivery_b.refresh_from_db()
         self.assertEqual(self.delivery_b.status, delivery_b_before)
+
+
+@override_settings(ASSISTANT_REAL_MODE=True)  # the AI assistant answers 404 before any check unless this is on
+class AssistantCrossStoreTest(StoreClientMixin, APITestCase):
+    """
+    Store isolation depends on every hand-written view remembering `store=request.store` - there is no
+    Postgres row-level security backing it up. CrossStoreRecordTest and CrossStoreAPIViewTest never reach
+    the AI page-builder assistant or the help assistant: both are plain APIViews, not
+    StoreScopedGenericViewSet subclasses, and look up their rows by hand (apps/ai_assistant/chat.py,
+    apps/ai_assistant/services.py, apps/helpdesk/help_views.py). This is their safety net: if a future edit
+    there ever drops the store filter, these tests catch it.
+    """
+
+    def setUp(self):
+        self.token_a, store_a = self.sign_up("assistant-a@example.com", "Assistant Store A")
+        self.store_a = Store.objects.get(pk=store_a["storeId"])
+        self.install_app("ai_page_builder", store_a["storeId"])
+        self.install_app("help_assistant", store_a["storeId"])
+
+        self.token_b, store_b = self.sign_up("assistant-b@example.com", "Assistant Store B")
+        self.store_b = Store.objects.get(pk=store_b["storeId"])
+        self.install_app("ai_page_builder", store_b["storeId"])
+        self.install_app("help_assistant", store_b["storeId"])
+
+        user_a = User.objects.get(email="assistant-a@example.com")
+        user_b = User.objects.get(email="assistant-b@example.com")
+
+        self.builder_convo_a = Conversation.objects.create(
+            store=self.store_a, user=user_a, assistant_type=Conversation.PAGE_BUILDER,
+        )
+        self.builder_convo_b = Conversation.objects.create(
+            store=self.store_b, user=user_b, assistant_type=Conversation.PAGE_BUILDER,
+        )
+
+        page_a = StorePage.objects.create(store=self.store_a, title="A Page", handle="assist-a-page",
+                                          status=StorePage.HIDDEN)
+        page_b = StorePage.objects.create(store=self.store_b, title="B Page", handle="assist-b-page",
+                                          status=StorePage.HIDDEN)
+        self.draft_a = AiPageDraft.objects.create(store=self.store_a, page=page_a, created_by_ai=True)
+        self.draft_b = AiPageDraft.objects.create(store=self.store_b, page=page_b, created_by_ai=True)
+
+        self.help_convo_a = Conversation.objects.create(
+            store=self.store_a, user=user_a, assistant_type=Conversation.HELP,
+        )
+        self.help_convo_b = Conversation.objects.create(
+            store=self.store_b, user=user_b, assistant_type=Conversation.HELP,
+        )
+
+        self.use(self.token_a, store_a["storeId"])  # act as store A for every test below
+
+    def test_page_builder_conversations_hide_other_store(self):
+        listed = self.ok("get", "/api/v1/ai-assistant/conversations/")
+        ids = {row["id"] for row in listed}
+        self.assertNotIn(str(self.builder_convo_b.pk), ids)
+        self.assertIn(str(self.builder_convo_a.pk), ids)
+
+        self.ok("get", f"/api/v1/ai-assistant/conversations/{self.builder_convo_b.pk}/", expect=404)
+        self.ok("delete", f"/api/v1/ai-assistant/conversations/{self.builder_convo_b.pk}/", expect=404)
+        self.assertTrue(Conversation.objects.filter(pk=self.builder_convo_b.pk).exists())
+
+    def test_page_builder_drafts_protect_other_store(self):
+        listed = self.ok("get", "/api/v1/ai-assistant/drafts/")
+        ids = {row.get("page_id", row.get("id")) for row in listed}
+        self.assertNotIn(str(self.draft_b.page_id), ids)
+
+        self.ok("post", f"/api/v1/ai-assistant/drafts/{self.draft_b.page_id}/discard/", expect=404)
+        self.ok("post", f"/api/v1/ai-assistant/drafts/{self.draft_b.page_id}/publish/", expect=404)
+        self.assertTrue(AiPageDraft.objects.filter(pk=self.draft_b.pk).exists())
+        self.draft_b.page.refresh_from_db()
+        self.assertEqual(self.draft_b.page.status, StorePage.HIDDEN)
+
+    def test_help_assistant_conversations_hide_other_store(self):
+        listed = self.ok("get", "/api/v1/help-assistant/conversations/")
+        ids = {row["id"] for row in listed["conversations"]}
+        self.assertNotIn(str(self.help_convo_b.pk), ids)
+
+        self.ok("get", f"/api/v1/help-assistant/conversations/{self.help_convo_b.pk}/", expect=404)
+
+    def test_help_assistant_escalate_protects_other_store(self):
+        self.ok("post", f"/api/v1/help-assistant/conversations/{self.help_convo_b.pk}/escalate/",
+                {"message": "let me talk to someone"}, expect=404)
+        self.help_convo_b.refresh_from_db()
+        self.assertFalse(self.help_convo_b.escalated)
 
 
 # ========================================================================= route audit

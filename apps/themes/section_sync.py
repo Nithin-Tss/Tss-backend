@@ -26,11 +26,13 @@ timings, the customizer panel and the code editor - follows that list.
 import hashlib
 import json
 import logging
+import os
 import re
 import threading
 import time
 from collections import deque
 
+import redis
 from liquid import Environment
 from liquid.exceptions import LiquidError
 from markupsafe import Markup, escape
@@ -1167,40 +1169,93 @@ def history_content(theme, name, index):
 
 class EventBus:
     """
-    In-process publish/subscribe for the live event stream (Server-Sent Events).
-    Works within one server process (the dev server, or one worker); several
-    workers would need a shared broker such as Redis in its place.
+    Publish/subscribe for the live event stream (Server-Sent Events) between the code
+    editor and the customizer preview. With REDIS_URL set, events are kept in a capped
+    Redis list per store (so a reconnecting client can read what it missed) and a Redis
+    pub/sub channel per store wakes any worker waiting on them - so every gunicorn
+    worker, on any machine, sees the same events and the web tier scales horizontally.
+    Without REDIS_URL (local dev) it falls back to an in-process deque and a condition
+    variable, which only works within one process.
     """
 
     def __init__(self, keep=500):
-        self._cond = threading.Condition()
-        self._events = deque(maxlen=keep)
-        self._seq = 0
+        self._keep = keep
+        redis_url = os.getenv("REDIS_URL")
+        self._redis = redis.Redis.from_url(redis_url, decode_responses=True) if redis_url else None
+        if self._redis is None:
+            self._cond = threading.Condition()
+            self._events = deque(maxlen=keep)
+            self._seq = 0
 
     def publish(self, store_id, payload):
-        with self._cond:
-            self._seq += 1
-            self._events.append((self._seq, str(store_id), payload))
-            self._cond.notify_all()
-            return self._seq
+        store_id = str(store_id)
+        if self._redis is None:
+            with self._cond:
+                self._seq += 1
+                self._events.append((self._seq, store_id, payload))
+                self._cond.notify_all()
+                return self._seq
+        seq = self._redis.incr("theme_events:seq")
+        key = f"theme_events:{store_id}"
+        with self._redis.pipeline() as pipe:
+            pipe.rpush(key, json.dumps({"seq": seq, "payload": payload}))
+            pipe.ltrim(key, -self._keep, -1)
+            pipe.expire(key, 3600)
+            pipe.publish(f"theme_events:wake:{store_id}", str(seq))
+            pipe.execute()
+        return seq
 
     @property
     def last_seq(self):
-        return self._seq
+        if self._redis is None:
+            return self._seq
+        return int(self._redis.get("theme_events:seq") or 0)
 
     def wait(self, store_id, after, timeout):
         """Events for this store after `after` (waiting up to `timeout` seconds): ([(seq, payload)], last_seq)."""
         store_id = str(store_id)
+        if self._redis is None:
+            deadline = time.monotonic() + timeout
+            with self._cond:
+                while True:
+                    found = [(s, p) for s, sid, p in self._events if s > after and sid == store_id]
+                    if found:
+                        return found, found[-1][0]
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        return [], max(after, self._seq)
+                    self._cond.wait(left)
+
+        found = self._store_events(store_id, after)
+        if found:
+            return found, found[-1][0]
         deadline = time.monotonic() + timeout
-        with self._cond:
+        pubsub = self._redis.pubsub()
+        try:
+            pubsub.subscribe(f"theme_events:wake:{store_id}")
             while True:
-                found = [(s, p) for s, sid, p in self._events if s > after and sid == store_id]
-                if found:
-                    return found, found[-1][0]
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    return [], max(after, self._seq)
-                self._cond.wait(left)
+                    return [], self.last_seq
+                # Re-checks the list even on a bare timeout: a wakeup can be missed between
+                # subscribing and the publisher's PUBLISH, since there is no shared lock between them.
+                message = pubsub.get_message(timeout=min(left, 1.0))
+                if message is not None or left > 1.0:
+                    found = self._store_events(store_id, after)
+                    if found:
+                        return found, found[-1][0]
+        finally:
+            pubsub.close()
+
+    def _store_events(self, store_id, after):
+        raw = self._redis.lrange(f"theme_events:{store_id}", 0, -1)
+        found = []
+        for item in raw:
+            record = json.loads(item)
+            if record["seq"] > after:
+                found.append((record["seq"], record["payload"]))
+        found.sort(key=lambda e: e[0])
+        return found
 
 
 EVENTS = EventBus()
