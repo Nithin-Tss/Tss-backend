@@ -502,11 +502,9 @@ CURRENCY_SYMBOLS = {
 
 def currency_symbol(store, theme_symbol):
     """
-    The symbol prices are shown with. It follows the store's currency. The theme's "Currency symbol" setting
-    wins only when the owner changed it from its default, so existing stores look the same.
+    The symbol prices are shown with. It always follows the store's currency; the theme's "Currency symbol"
+    setting is a read-only preview and is only the fallback when the store has no currency.
     """
-    if theme_symbol and theme_symbol != DEFAULT_CURRENCY_SYMBOL:
-        return theme_symbol
     code = (store.currency or "").strip().upper()
     return CURRENCY_SYMBOLS.get(code, f"{code} " if code else DEFAULT_CURRENCY_SYMBOL)
 

@@ -658,7 +658,7 @@
         </svg>
       </div>
       <h2 class="checkout-confirmation__title">Thank you for your order!</h2>
-      <div class="checkout-confirmation__num">Order #{{ order.order_number | default: order.id }}</div>
+      <div class="checkout-confirmation__num">Order #{{ order.order_number | default: order.id | remove: '#' }}</div>
       <p style="color: #6B7280; font-size: 15px; margin: 0 0 16px;">
         A confirmation email has been sent to <strong>{{ order.email }}</strong>.
       </p>
@@ -667,23 +667,30 @@
         {%- assign pay_status = order.payment_status | default: 'pending' | downcase -%}
         {%- assign pay_status_label = order.payment_status_label | default: pay_status | replace: '_', ' ' | capitalize -%}
         <div><strong>Shipping address:</strong> {{ order.shipping_address.first_name }} {{ order.shipping_address.last_name }}, {{ order.shipping_address.address1 }}, {{ order.shipping_address.city }} {{ order.shipping_address.postal_code }}</div>
-        <div><strong>Payment method:</strong> {{ order.payment_method | default: 'Cash on Delivery' | upcase }}</div>
+        {%- assign pay_method = order.payment_method | default: 'cod' | downcase -%}
+        {%- case pay_method -%}
+          {%- when 'cod' -%}{%- assign pay_method_label = 'Cash on delivery' -%}
+          {%- when 'gift_card' -%}{%- assign pay_method_label = 'Gift card' -%}
+          {%- when 'online_demo' -%}{%- assign pay_method_label = 'Online payment' -%}
+          {%- else -%}{%- assign pay_method_label = pay_method | replace: '_', ' ' | capitalize -%}
+        {%- endcase -%}
+        <div><strong>Payment method:</strong> {{ pay_method_label }}</div>
         <div><strong>Payment status:</strong> {{ pay_status_label }}</div>
+        <div><strong>Total:</strong> {{ cur }}{{ order.total }}</div>
         {%- for card in order.gift_cards -%}
           <div><strong>Gift card &bull;&bull;&bull;&bull; {{ card.last4 }}:</strong> -{{ cur }}{{ card.amount }}</div>
         {%- endfor -%}
-        {%- if pay_status == 'paid' -%}
-          <div><strong>Total paid:</strong> {{ cur }}{{ order.total_paid | default: order.total }}</div>
-        {%- elsif pay_status == 'partially_paid' -%}
-          <div><strong>Total paid:</strong> {{ cur }}{{ order.total_paid | default: '0.00' }}</div>
-          <div><strong>Amount due:</strong> {{ cur }}{{ order.amount_due | default: order.total }}</div>
-        {%- elsif pay_status == 'partially_refunded' -%}
-          <div><strong>Total paid:</strong> {{ cur }}{{ order.total_paid | default: '0.00' }}</div>
-          <div><strong>Order total:</strong> {{ cur }}{{ order.total }}</div>
-        {%- elsif pay_status == 'refunded' -%}
-          <div><strong>Order total:</strong> {{ cur }}{{ order.total }}</div>
+        {%- assign gc_total = order.gift_card_amount | default: '0.00' -%}
+        {%- assign balance = order.total | minus: gc_total -%}
+        {%- if balance < 0 -%}{%- assign balance = 0 -%}{%- endif -%}
+        {%- if pay_status == 'refunded' or pay_status == 'partially_refunded' -%}
+          <div><strong>Paid:</strong> {{ cur }}{{ order.total_paid | default: '0.00' }}</div>
+        {%- elsif order.payment_method == 'cod' -%}
+          <div><strong>Due on delivery:</strong> {{ cur }}{% if order.amount_due %}{{ order.amount_due }}{% else %}{{ balance | round: 2 }}{% endif %}</div>
+        {%- elsif pay_status == 'paid' -%}
+          <div><strong>Paid:</strong> {{ cur }}{% if order.paid_amount %}{{ order.paid_amount }}{% else %}{{ balance | round: 2 }}{% endif %}</div>
         {%- else -%}
-          <div><strong>Amount due:</strong> {{ cur }}{{ order.amount_due | default: order.total }}</div>
+          <div><strong>Amount due:</strong> {{ cur }}{% if order.amount_due %}{{ order.amount_due }}{% else %}{{ balance | round: 2 }}{% endif %}</div>
         {%- endif -%}
       </div>
 
@@ -970,6 +977,7 @@
                 <input type="text" id="discount-code-input" placeholder="Discount code or gift card">
                 <button type="button" id="discount-apply-btn">Apply</button>
               </div>
+              <p class="checkout-field-error" id="discount-code-error" role="alert" hidden></p>
               <div id="discount-badge" class="checkout-discount-applied" style="display: none;">
                 <span id="discount-badge-normal">Discount (<strong id="discount-badge-code"></strong>): -{{ cur }}<span id="discount-badge-amount">0.00</span></span>
                 <span id="discount-badge-freeship" style="display: none;">Free shipping (<strong id="discount-badge-freeship-code"></strong>) applied</span>
@@ -1195,7 +1203,7 @@
 
     var dueNow = Number(data.amount_due != null ? data.amount_due : data.total_amount);
     if (amountDueRow) amountDueRow.style.display = Number(data.gift_card_amount) > 0 ? 'flex' : 'none';
-    if (amountDueEl) amountDueEl.textContent = (isNaN(dueNow) ? 0 : dueNow).toFixed(2);
+    if (amountDueEl) amountDueEl.textContent = currency + (isNaN(dueNow) ? 0 : dueNow).toFixed(2);
 
     renderShippingOptions(data);
     if (shippingEl) {
@@ -1811,6 +1819,15 @@
     });
   }
 
+  // Code errors show right under the code box (no banner, no scrolling)
+  function setCodeError(msg) {
+    var el = document.getElementById('discount-code-error');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.hidden = !msg;
+    if (discountInput) discountInput.setAttribute('aria-invalid', msg ? 'true' : 'false');
+  }
+
   // Apply a discount code or a gift card code: one field, the server works out which it is
   if (discountApplyBtn && discountInput) {
     discountApplyBtn.addEventListener('click', function(e) {
@@ -1818,6 +1835,7 @@
       var code = discountInput.value.trim();
       if (!code) return;
       hideAlert();
+      setCodeError('');
       discountApplyBtn.disabled = true;
 
       postCode(shippingPayload({ action: 'apply_discount', code: code }))
@@ -1825,7 +1843,7 @@
           renderCodeResult(data);
           discountInput.value = '';
         })
-        .catch(function(err) { showAlert(err.message || 'That code is not valid.'); })
+        .catch(function(err) { setCodeError(err.message || 'That code is not valid.'); })
         .then(function() { discountApplyBtn.disabled = false; });
     });
   }

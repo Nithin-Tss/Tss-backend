@@ -331,6 +331,8 @@ def storefront_checkout_order(request, store_slug, order_id):
     payment_status = payment_services.order_payment_status(order)
     total_paid = max(payment_services.paid_total(order), Decimal("0.00")).quantize(Decimal("0.01"))
     amount_due = max(order.total - total_paid, Decimal("0.00")).quantize(Decimal("0.01"))
+    gift_card_total = sum((p.amount for p in gift_card_payments), Decimal("0.00"))
+    paid_excl_gift_cards = max(total_paid - gift_card_total, Decimal("0.00")).quantize(Decimal("0.01"))
     order_data = {
         "id": str(order.pk),
         "order_number": getattr(order, "order_number", str(order.pk)[:8]),
@@ -343,8 +345,9 @@ def storefront_checkout_order(request, store_slug, order_id):
         "is_paid": payment_status == "paid",
         "total_paid": str(total_paid),
         "amount_due": str(amount_due),
+        "paid_amount": str(paid_excl_gift_cards),
         "items": order_items,
-        "gift_card_amount": str(sum((p.amount for p in gift_card_payments), Decimal("0.00"))),
+        "gift_card_amount": str(gift_card_total),
         "gift_card_last4": commerce_services.gift_card_last4(checkout) if checkout else None,
         "gift_cards": [
             {"last4": card.code_last4, "amount": str(p.amount)}

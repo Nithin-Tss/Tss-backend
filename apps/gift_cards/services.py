@@ -128,8 +128,8 @@ def problem_with_card(card, currency):
         return "This gift card has been deactivated."
     if card.expires_at and card.expires_at <= timezone.now():
         return "This gift card has expired."
-    if card.currency_code != currency and conversion_rate(card.currency_code, currency) is None:
-        return f"This gift card is in {card.currency_code} and can't be converted to {currency} right now."
+    if (card.currency_code or "").upper() != (currency or "").upper():
+        return f"This gift card is in {card.currency_code} and can't be used on this order."
     if card.current_balance <= 0:
         return "This gift card has no balance left."
     return None
@@ -370,6 +370,24 @@ def deactivate(card, user=None, reason=None):
         balance_after=card.current_balance,
         created_by_user=user,
         reason=reason or "Deactivated",
+    )
+    return card
+
+
+def activate(card, user=None, reason=None):
+    """Undo deactivate(): the card can be used again, with the balance it had."""
+    if card.status == ACTIVE:
+        return card
+    card.status = ACTIVE
+    card.save(update_fields=["status", "updated_at"])
+    GiftCardTransaction.objects.create(
+        gift_card=card,
+        transaction_type="adjustment",
+        amount=Decimal("0"),
+        balance_before=card.current_balance,
+        balance_after=card.current_balance,
+        created_by_user=user,
+        reason=reason or "Activated",
     )
     return card
 

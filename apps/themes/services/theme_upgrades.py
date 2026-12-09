@@ -29,7 +29,9 @@ from .storage import _check_liquid, starter_files
 # Revision 67: upgrade earlier unedited checkout starter revisions (including intermediate BUG-057 and pre-2f681a3 starter copies) and handle partial refunds without showing Amount due.
 # Revision 68: checkout dynamically calculates and displays shipping rates by country/zone and cart weight.
 # Revision 69: checkout replaces plain country text input with an accessible searchable Country/Region dropdown backed by dynamic CLDR/ISO-3166 country data.
-STARTER_REVISION = 69
+# Revision 70: checkout: "Amount due now" shows the currency symbol, one # in the order number, thank-you page shows Total,
+# gift card lines and "Due on delivery" / "Paid" with friendly payment method names, code errors show under the code box.
+STARTER_REVISION = 70
 STARTER_UPGRADES = {
     # Revision 59: every card part carries its place and name in the customizer preview (data-tss-block markers), so hovering
     # and clicking a part works. Stores that got the first version of the snippet (revision 58) are upgraded if they never edited it.
@@ -60,6 +62,8 @@ STARTER_UPGRADES = {
     },
     # Revision 55: the checkout's discount field is also a gift card field ("Discount code or gift card")
     "sections/main-checkout.liquid": {
+        "7f9e8a45aff771a99140b8c3c7dc4aff1248e8ab37d1228081b9aba468d5c782",  # revision 69 (country dropdown, 4a1ae62)
+        "699bae1f744badc67fdfdd3b4e38be1c4b677141bf6a166cc40fd3002db4e994",  # revision 69 (CRLF)
         "363c637b30d54fa98141afd04a53b0650761f9aafa074aa6ac90ddd30c86ad6f",  # revision 68 (BUG-066 shipping rates)
         "2f884be7965ca9bb41409cfb0c6623d3d31f581c610eeb1c623ecfa024b847ea",  # revision 68 (CRLF)
         "df0479483dcd33c5e95b7084779a96feb3ff76aca97b2aad060b05a9be914f51",  # revision 67 (BUG-061)

@@ -23,7 +23,8 @@ class GiftCardViewSet(StoreScopedViewSet):
     /api/v1/gift-cards/                     list (?search=, ?status=, ?currency_code=, ?ordering=),
                                              create a free gift card, retrieve, update (customer, expiry only)
     POST /api/v1/gift-cards/<id>/resend/     {email?}: re-email the code
-    POST /api/v1/gift-cards/<id>/deactivate/ {reason?}: disable; cannot be undone
+    POST /api/v1/gift-cards/<id>/deactivate/ {reason?}: disable
+    POST /api/v1/gift-cards/<id>/activate/   {reason?}: enable a deactivated card again
     GET  /api/v1/gift-cards/export/          CSV of the current filters, codes masked to the last 4
     GET  /api/v1/gift-cards/report/          totals grouped by currency: issued, redeemed, outstanding
     """
@@ -135,6 +136,11 @@ class GiftCardViewSet(StoreScopedViewSet):
     @action(detail=True, methods=["post"])
     def deactivate(self, request, pk=None):
         card = services.deactivate(self.get_object(), user=request.user, reason=request.data.get("reason"))
+        return Response(self.get_serializer(card).data)
+
+    @action(detail=True, methods=["post"])
+    def activate(self, request, pk=None):
+        card = services.activate(self.get_object(), user=request.user, reason=request.data.get("reason"))
         return Response(self.get_serializer(card).data)
 
     @action(detail=False, methods=["get"])
