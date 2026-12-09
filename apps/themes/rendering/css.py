@@ -963,6 +963,18 @@ def _card_style_css(uid, settings):
     if num("cs_badge_size"):
         add(badges, f"font-size:{num('cs_badge_size')}px")
     position = settings.get("cs_badge_position")
+    heart = settings.get("cs_heart_position")
+    if heart not in ("top-left", "top-right"):
+        heart = ""
+    if position in ("top-left", "top-right", "bottom-left", "bottom-right"):
+        # An explicit badge position wins: the heart (right unless set) steps aside if they share a corner
+        if position.startswith("top-") and position == (heart or "top-right"):
+            heart = "top-left" if position == "top-right" else "top-right"
+    elif heart == "top-left":
+        # Theme badge position with the heart on the left: the diagonal sale ribbon (top-left by default) moves
+        # to the top right, along with the badges stacked under it
+        add(f"{card} .product-card__ribbon", "left:auto", "right:-34px", "transform:rotate(45deg)")
+        add(f"{card} .product-card__ribbon~.product-card__badges", "top:10px")
     if position in ("top-left", "top-right", "bottom-left", "bottom-right"):
         edge, side = position.split("-")
         other_edge, other_side = "bottom" if edge == "top" else "top", "right" if side == "left" else "left"
@@ -974,7 +986,6 @@ def _card_style_css(uid, settings):
         add(f"{card} .product-card__ribbon~.product-card__badges", f"{edge}:42px")
 
     # Wishlist heart
-    heart = settings.get("cs_heart_position")
     if heart in ("top-left", "top-right"):
         side = heart.split("-")[1]
         other = "right" if side == "left" else "left"
