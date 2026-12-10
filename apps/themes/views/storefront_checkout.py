@@ -245,7 +245,14 @@ def storefront_checkout(request, store_slug):
                 "country": country,
                 "phone": phone if store.checkout_phone != "hidden" else "",
             }
-            with gift_card_services.code_attempts(store, _CodeApplyThrottle().get_ident(request)):
+            new_gift_card_code = _new_gift_card_code(store, cart, gift_card_code)
+            # The wrong-code rate limit only applies when a code is actually being tried
+            from contextlib import nullcontext
+            attempts = (
+                gift_card_services.code_attempts(store, _CodeApplyThrottle().get_ident(request))
+                if (discount_code or new_gift_card_code) else nullcontext()
+            )
+            with attempts:
                 checkout = commerce_services.start_checkout(
                     cart,
                     email=email,
@@ -253,7 +260,7 @@ def storefront_checkout(request, store_slug):
                     billing_address=shipping_address,
                     discount_code=discount_code,
                     # Cards already applied stay applied; a code older theme copies resend is not added twice
-                    gift_card_code=_new_gift_card_code(store, cart, gift_card_code),
+                    gift_card_code=new_gift_card_code,
                     shipping_rate_id=data.get("shipping_rate_id"),
                 )
             shipping_info = commerce_services.checkout_shipping_summary(checkout)
