@@ -263,7 +263,7 @@ class GiftCardRedemptionTests(StoreClientMixin, APITestCase):
                 code=code, defaults={"per_usd": Decimal(rate), "provider": "static", "fetched_at": timezone.now()})
         cache.clear()
 
-    def test_card_in_a_currency_with_no_rate_is_refused_at_checkout(self):
+    def test_card_in_another_currency_is_refused_at_checkout(self):
         from apps.commerce import services as commerce
 
         other_currency = "JPY" if self.store.currency != "JPY" else "USD"
@@ -271,32 +271,9 @@ class GiftCardRedemptionTests(StoreClientMixin, APITestCase):
         checkout = self._checkout_with_item()
         with self.assertRaises(DRFValidationError) as exc:
             commerce.update_checkout(checkout, gift_card_code=raw_code)
-        self.assertIn("converted", str(exc.exception.detail["gift_card_code"]))
-
-    def test_card_in_another_currency_is_converted_at_the_store_rate(self):
-        from apps.commerce import services as commerce
-        from apps.payments.models import Payment
-
-        self.store.currency = "USD"
-        self.store.save(update_fields=["currency"])
-        self._rates(USD="1", EUR="0.5")  # 1 EUR = 2 USD
-        card, raw_code = self._card(balance="10.00", currency="EUR")
-        address = {"first_name": "A", "last_name": "B", "address_line_1": "1 Test St", "city": "Sydney",
-                   "state": "NSW", "postal_code": "2000", "country": "Australia"}
-        checkout = commerce.update_checkout(
-            self._checkout_with_item(), gift_card_code=raw_code, shipping_address=address)
-        self.assertEqual(checkout.gift_card_amount, Decimal("20.00"))  # EUR 10 is worth USD 20
-        line = commerce.gift_card_lines(checkout)[0]
-        self.assertEqual((line["amount"], line["card_amount"], line["card_currency"]), ("20.00", "10.00", "EUR"))
-        order = commerce._place_order(checkout, "cod")
+        self.assertIn("can't be used on this order", str(exc.exception.detail["gift_card_code"]))
         card.refresh_from_db()
-        self.assertEqual(card.current_balance, Decimal("0.00"))
-        self.assertEqual(Payment.objects.get(order=order, provider="gift_card").amount, Decimal("20.00"))
-
-        from apps.orders import services as orders_services
-        orders_services.cancel_order(order)
-        card.refresh_from_db()
-        self.assertEqual(card.current_balance, Decimal("10.00"))  # back in EUR, as it was spent
+        self.assertEqual(card.current_balance, Decimal("100.00"))  # nothing was spent
 
     def test_gift_card_covers_part_of_the_total_the_rest_is_due(self):
         from apps.commerce import services as commerce

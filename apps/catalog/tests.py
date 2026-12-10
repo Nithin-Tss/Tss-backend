@@ -1607,13 +1607,10 @@ class CurrencySymbolTests(APITestCase):
                 self.set_currency(code)
                 self.assertEqual(self.shown(), (f"{symbol}10.00", f"{symbol}10.00"))
 
-    def test_a_symbol_the_owner_set_in_the_theme_wins(self):
+    def test_the_theme_symbol_never_overrides_the_stores_currency(self):
         self.set_theme_symbol("Rs.")
-        self.assertEqual(self.shown(), ("Rs.10.00", "Rs.10.00"))  # an INR store
+        self.assertEqual(self.shown(), ("₹10.00", "₹10.00"))  # an INR store: the theme setting is only a preview
         self.set_currency("USD")
-        self.assertEqual(self.shown(), ("Rs.10.00", "Rs.10.00"))  # the owner's choice stays
-        self.set_theme_symbol("$")
-        self.set_currency("INR")
         self.assertEqual(self.shown(), ("$10.00", "$10.00"))
 
     def test_the_default_the_code_compares_with_is_the_themes_default(self):

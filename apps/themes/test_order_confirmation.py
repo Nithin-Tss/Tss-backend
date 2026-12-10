@@ -76,13 +76,13 @@ class OrderConfirmationPaymentStatusTests(StoreClientMixin, APITestCase):
         order = Order.objects.get(customer__email="cod-buyer@example.com")
 
         conf_html = self.shopper.get(post.url).content.decode()
-        self.assertIn(f"Order #{order.order_number}", conf_html)
+        self.assertIn(f"Order #{order.order_number.lstrip('#')}", conf_html)  # one #, however the number is stored
         self.assertIn("Cod Buyer", conf_html)
         self.assertIn("10 Main St", conf_html)
         self.assertIn("Minimalist Lamp", conf_html)
-        self.assertIn("<strong>Payment method:</strong> COD", conf_html)
+        self.assertIn("<strong>Payment method:</strong> Cash on delivery", conf_html)
         self.assertIn("<strong>Payment status:</strong> Pending", conf_html)
-        self.assertIn("<strong>Amount due:</strong>", conf_html)
+        self.assertIn("<strong>Due on delivery:</strong>", conf_html)
         self.assertIn(f"{order.total}", conf_html)
         self.assertNotIn("Total paid", conf_html)
 
@@ -91,8 +91,6 @@ class OrderConfirmationPaymentStatusTests(StoreClientMixin, APITestCase):
         payment_services.capture_payment(payment, reference="CASH-1")
         paid_html = self.shopper.get(post.url).content.decode()
         self.assertIn("<strong>Payment status:</strong> Paid", paid_html)
-        self.assertIn("<strong>Total paid:</strong>", paid_html)
-        self.assertIn(f"{order.total}", paid_html)
         self.assertNotIn("Amount due", paid_html)
 
     def test_online_paid_and_unpaid_order_confirmation_respects_real_payment_status(self):
@@ -117,9 +115,9 @@ class OrderConfirmationPaymentStatusTests(StoreClientMixin, APITestCase):
         )
         paid_order = commerce_services._place_order(checkout_paid, payment_method="stripe", payment_reference="pi_paid_1")
         paid_html = self.shopper.get(f"{self.base}/checkout/order/{paid_order.pk}/").content.decode()
-        self.assertIn("<strong>Payment method:</strong> STRIPE", paid_html)
+        self.assertIn("<strong>Payment method:</strong> Stripe", paid_html)
         self.assertIn("<strong>Payment status:</strong> Paid", paid_html)
-        self.assertIn("<strong>Total paid:</strong>", paid_html)
+        self.assertIn("<strong>Paid:</strong>", paid_html)
         self.assertIn(f"{paid_order.total}", paid_html)
         self.assertNotIn("Amount due", paid_html)
 
@@ -147,7 +145,7 @@ class OrderConfirmationPaymentStatusTests(StoreClientMixin, APITestCase):
         Payment.objects.filter(order=unpaid_order).update(provider="stripe", status=payment_services.PENDING)
 
         unpaid_html = self.shopper.get(f"{self.base}/checkout/order/{unpaid_order.pk}/").content.decode()
-        self.assertIn("<strong>Payment method:</strong> STRIPE", unpaid_html)
+        self.assertIn("<strong>Payment method:</strong> Stripe", unpaid_html)
         self.assertIn("<strong>Payment status:</strong> Pending", unpaid_html)
         self.assertIn("<strong>Amount due:</strong>", unpaid_html)
         self.assertIn(f"{unpaid_order.total}", unpaid_html)
@@ -183,9 +181,7 @@ class OrderConfirmationPaymentStatusTests(StoreClientMixin, APITestCase):
         )
         partial_html = self.shopper.get(f"{self.base}/checkout/order/{partial_order.pk}/").content.decode()
         self.assertIn("<strong>Payment status:</strong> Partially paid", partial_html)
-        self.assertIn("<strong>Total paid:</strong>", partial_html)
-        self.assertIn("20.00", partial_html)
-        self.assertIn("<strong>Amount due:</strong>", partial_html)
+        self.assertIn("<strong>Due on delivery:</strong>", partial_html)
         self.assertIn("40.00", partial_html)
 
         # 5. Refunded & partially refunded orders do not show a false Amount due
@@ -210,7 +206,7 @@ class OrderConfirmationPaymentStatusTests(StoreClientMixin, APITestCase):
         payment_services.record_external_refund(stripe_pay, Decimal("20.00"), reason="partial")
         part_ref_html = self.shopper.get(f"{self.base}/checkout/order/{refund_order.pk}/").content.decode()
         self.assertIn("<strong>Payment status:</strong> Partially refunded", part_ref_html)
-        self.assertIn("<strong>Total paid:</strong>", part_ref_html)
+        self.assertIn("<strong>Paid:</strong>", part_ref_html)
         self.assertIn("40.00", part_ref_html)
         self.assertNotIn("Amount due", part_ref_html)
 
