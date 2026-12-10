@@ -260,7 +260,8 @@ class OrderSerializer(serializers.ModelSerializer):
             if t.transaction_type == "refund" and t.status == "success"
         ) if payments else Decimal("0.00")
         net_payment = max(gross_paid - amount_refunded, Decimal("0.00"))
-        balance_due = max(order.total - net_payment, Decimal("0.00"))
+        # Money that was received and later refunded is not "due": only what was never paid counts.
+        balance_due = max(order.total - gross_paid, Decimal("0.00"))
 
         return {
             "subtotal": str(order.subtotal),
