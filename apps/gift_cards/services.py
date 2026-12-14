@@ -283,11 +283,23 @@ def sync_storefront_product(store):
     if not amounts:
         return None
 
-    product, created = Product.objects.get_or_create(
-        store=store,
-        product_type=GIFT_CARD_PRODUCT_TYPE,
-        defaults={"title": "Gift Card", "status": "active", "is_taxable": False},
+    # A store can end up with more than one gift_card product (get_or_create would then raise
+    # MultipleObjectsReturned). Pick the one that actually has variants (denominations), preferring
+    # active ones, then the oldest. Nothing is deleted.
+    from django.db.models import Count
+
+    product = (
+        Product.objects.filter(store=store, product_type=GIFT_CARD_PRODUCT_TYPE)
+        .annotate(variant_count=Count("variants"))
+        .order_by("-variant_count", "status", "created_at")
+        .first()
     )
+    created = product is None
+    if created:
+        product = Product.objects.create(
+            store=store, product_type=GIFT_CARD_PRODUCT_TYPE,
+            title="Gift Card", status="active", is_taxable=False,
+        )
     if created:
         for channel in online_channels(store):
             ProductSalesChannel.objects.get_or_create(product=product, sales_channel=channel)
