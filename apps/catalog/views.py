@@ -554,7 +554,7 @@ class CollectionViewSet(StoreScopedViewSet):
 
         # Products coming from the collections ticked on this (maybe unsaved) collection, nested ones too
         ticked = self._ids(request.data.get("include_collections"), "include_collections", "collection")
-        sources, names = included_product_sources(request.store, ticked, exclude=own)
+        sources, names = included_product_sources(request.store, ticked, exclude=[*own, *excluded])
         included = list(ProductViewSet.queryset.filter(pk__in=list(sources)[:self.PREVIEW_LIMIT]))
         order = {pk: i for i, pk in enumerate(sources)}
         included.sort(key=lambda p: order[str(p.pk)])

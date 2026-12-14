@@ -438,8 +438,15 @@ def included_collection_ids(collection):
 
 
 def collection_product_ids(collection):
-    """Subquery of the product ids in `collection`: its own products plus those of the collections it includes."""
-    return ProductCollection.objects.filter(collection_id__in=collection_source_ids(collection)).values("product_id")
+    """
+    Subquery of the product ids in `collection`: its own products plus those of the collections it includes, except
+    the ones listed in its `excluded_products` (hidden from this collection only; the source collection keeps them).
+    """
+    sources = collection_source_ids(collection)
+    rows = ProductCollection.objects.filter(collection_id__in=sources)
+    if collection.excluded_products and len(sources) > 1:
+        rows = rows.exclude(collection_id__in=sources[1:], product_id__in=list(collection.excluded_products))
+    return rows.values("product_id")
 
 
 def check_included_collections(store, ids, collection=None):
