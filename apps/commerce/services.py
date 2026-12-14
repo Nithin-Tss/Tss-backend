@@ -625,7 +625,7 @@ def available_shipping_rates(store, country, weight, region=None):
     ]
 
 
-def shipping_availability(store, country, weight, region=None, selected_rate_id=None):
+def shipping_availability(store, country, weight, region=None, selected_rate_id=None, digital_only=False):
     """
     Determine available shipping rates and whether checkout can ship to the destination.
 
@@ -633,7 +633,11 @@ def shipping_availability(store, country, weight, region=None, selected_rate_id=
     `shipping_flat_rate` at 0, destinations/weights with no matching rate have no shipping
     rate available. Stores without zones/rates, or with a positive flat fallback rate, fall
     back to `shipping_flat_rate`.
+
+    digital_only (a gift-card-only cart): nothing ships, so no rates and a price of 0.
     """
+    if digital_only:
+        return {"available": True, "rates": [], "selected_rate_id": None, "price": ZERO, "message": ""}
     matched_rows = _matching_shipping_rates(store, country, weight, region)
     rates = available_shipping_rates(store, country, weight, region)
     selected = _select_shipping_rate(matched_rows, selected_rate_id=selected_rate_id)
@@ -685,13 +689,14 @@ def _shipping_rate(store, country, weight, region=None, selected_rate_id=None):
 
 def _tax_and_shipping(
     store, subtotal, discount_amount, country=None, weight=ZERO, region=None, lines=None, exempt=False,
-    free_shipping=False, selected_rate_id=None,
+    free_shipping=False, selected_rate_id=None, digital_only=False,
 ):
     """
     Tax by the store's tax rules (see tax.py), on the discounted lines. Shipping
     is the matching weight/country rate, else the flat fee; free once the
     discounted subtotal meets the threshold, or when a free-shipping discount
-    is applied (free_shipping=True) regardless of the threshold.
+    is applied (free_shipping=True) regardless of the threshold. No shipping is
+    charged when the cart holds only gift cards (digital_only=True).
 
     lines: [{"amount", "taxable"}]; without them the subtotal is one taxable line.
     """
@@ -701,7 +706,7 @@ def _tax_and_shipping(
     if shipping is None:
         shipping = _money(store.shipping_flat_rate)
     threshold = store.free_shipping_threshold
-    if subtotal <= ZERO or free_shipping or (threshold is not None and taxable >= threshold):
+    if subtotal <= ZERO or free_shipping or digital_only or (threshold is not None and taxable >= threshold):
         shipping = ZERO
 
     result = tax_rules.calculate(
@@ -717,7 +722,7 @@ def _cart_weight(items):
 
 def checkout_shipping_summary(checkout):
     """Available shipping options, cart weight, and availability status for a checkout."""
-    lines = list(checkout.items.filter(is_deleted=False).select_related("variant"))
+    lines = list(checkout.items.filter(is_deleted=False).select_related("variant", "product"))
     weight = _cart_weight(lines)
     address = checkout.shipping_address if isinstance(checkout.shipping_address, dict) else {}
     country = address.get("country") or ""
@@ -725,6 +730,7 @@ def checkout_shipping_summary(checkout):
     selected_id = (checkout.metadata or {}).get("shipping_rate_id")
     avail = shipping_availability(
         checkout.store, country=country, weight=weight, region=region, selected_rate_id=selected_id,
+        digital_only=bool(lines) and all(i.product.product_type == "gift_card" for i in lines),
     )
     return {
         "cart_weight": str(weight),
@@ -791,6 +797,7 @@ def update_checkout(
         exempt=bool(checkout.customer and checkout.customer.tax_exempt),
         free_shipping=bool(applied_discount and discounts.is_free_shipping(applied_discount)),
         selected_rate_id=chosen_rate.rate_id if chosen_rate is not None else None,
+        digital_only=bool(lines) and all(i.product.product_type == "gift_card" for i in lines),
     )
     checkout.total_amount = tax_rules.grand_total(
         checkout.store, checkout.subtotal, checkout.discount_amount, checkout.tax_amount, checkout.shipping_amount
