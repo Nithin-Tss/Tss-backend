@@ -135,14 +135,27 @@ class CustomerSerializer(serializers.ModelSerializer):
     orders_count = serializers.SerializerMethodField()
     amount_spent = serializers.SerializerMethodField()
     phone = serializers.SerializerMethodField()
+    tags = serializers.ListField(
+        child=serializers.CharField(max_length=40), required=False, max_length=100
+    )
 
     class Meta:
         model = Customer
         fields = [
             "id", "first_name", "last_name", "name", "email", "email_subscription_status",
             "city", "state", "country", "location", "orders_count", "amount_spent",
-            "phone", "addresses", "tax_exempt", "created_at", "updated_at",
+            "phone", "addresses", "tax_exempt", "tags", "created_at", "updated_at",
         ]
+
+    def validate_tags(self, value):
+        # Trim, drop blanks, and de-duplicate while keeping order
+        seen, cleaned = set(), []
+        for tag in value:
+            tag = tag.strip()
+            if tag and tag not in seen:
+                seen.add(tag)
+                cleaned.append(tag)
+        return cleaned
 
     def _get_default_or_first_address(self, obj):
         addrs = list(obj.addresses.all())

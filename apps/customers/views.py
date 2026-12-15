@@ -59,6 +59,10 @@ class CustomerViewSet(StoreScopedViewSet):
                 | Q(last_name__icontains=search)
                 | Q(email__icontains=search)
             )
+
+        tag = self.request.query_params.get("tag", "").strip()
+        if tag:
+            qs = qs.filter(tags__contains=[tag])
         return qs
 
     @action(detail=True, methods=["get"], url_path="timeline")

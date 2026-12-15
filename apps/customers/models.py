@@ -63,6 +63,9 @@ class Customer(models.Model):
     # Tax-exempt customers (e.g. resellers) are charged no tax
     tax_exempt = models.BooleanField(default=False)
 
+    # Free-form staff labels, stored as a list of strings
+    tags = models.JSONField(default=list, blank=True)
+
     metadata = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
