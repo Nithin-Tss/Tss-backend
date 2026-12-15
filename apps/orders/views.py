@@ -96,6 +96,49 @@ class OrderViewSet(
                 OrderIdempotencyKey.objects.create(store=request.store, key=key, order=order)
         return Response(OrderSerializer(order).data, status=status.HTTP_201_CREATED)
 
+    ADDRESS_FIELDS = (
+        "first_name", "last_name", "company", "address1", "address2", "city", "state",
+        "postal_code", "country", "phone",
+    )
+
+    @action(detail=True, methods=["patch"])
+    def address(self, request, pk=None):
+        """
+        {shipping_address?: {...}, billing_address?: {...}}: replace the order's saved address(es).
+        Only the known address fields are kept. Both the admin (address1/state) and checkout
+        (address_line_1/address_line_2) spellings are written so every reader sees the change.
+        """
+        order = self.get_object()
+        updates = {}
+        for key in ("shipping_address", "billing_address"):
+            if key not in request.data:
+                continue
+            raw = request.data[key]
+            if not isinstance(raw, dict):
+                raise ValidationError({key: "Must be an object."})
+            clean = {}
+            for f in self.ADDRESS_FIELDS:
+                value = raw.get(f, "")
+                if value is None:
+                    value = ""
+                if not isinstance(value, str):
+                    raise ValidationError({key: f"{f} must be text."})
+                if len(value) > 255:
+                    raise ValidationError({key: f"{f} is too long."})
+                clean[f] = value.strip()
+            if not (clean["address1"] and clean["city"] and clean["country"]):
+                raise ValidationError({key: "Address line 1, city and country are required."})
+            clean["address_line_1"] = clean["address1"]
+            clean["address_line_2"] = clean["address2"]
+            clean["province"] = clean["state"]
+            updates[key] = clean
+        if not updates:
+            raise ValidationError({"detail": "Send shipping_address and/or billing_address."})
+        for key, value in updates.items():
+            setattr(order, key, value)
+        order.save(update_fields=[*updates.keys(), "updated_at"])
+        return Response(OrderSerializer(Order.objects.get(pk=order.pk)).data)
+
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         """
