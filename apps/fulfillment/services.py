@@ -84,17 +84,11 @@ def fulfill(order, lines=None, delivery_method=None, user=None, carrier=None, tr
         "tracking_number": (tracking_number or "").strip(),
         "tracking_url": (tracking_url or "").strip(),
     }.items() if v}
-    update_fields = ["fulfillment_status", "updated_at"]
+    order.save(update_fields=["fulfillment_status", "updated_at"])
     if tracking:
-        order.metadata = {
-            **(order.metadata or {}),
-            "fulfillment_tracking": {
-                **((order.metadata or {}).get("fulfillment_tracking") or {}),
-                str(fulfillment.id): tracking,
-            },
-        }
-        update_fields.append("metadata")
-    order.save(update_fields=update_fields)
+        from apps.delivery.services import record_manual_shipment  # local import: delivery depends on fulfillment models
+
+        record_manual_shipment(order.store, fulfillment, **tracking)
 
     transaction.on_commit(lambda: order_fulfilled.send(sender=Fulfillment, fulfillment=fulfillment))
     return fulfillment

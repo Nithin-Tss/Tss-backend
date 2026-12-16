@@ -8,7 +8,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from . import providers
-from .models import LOCAL, Shipment, ShipmentItem, TrackingEvent
+from .models import CARRIER, LOCAL, DeliveryGateway, Shipment, ShipmentItem, TrackingEvent
 
 shipment_delivered = Signal()  # sender=Shipment, shipment=...
 
@@ -71,6 +71,52 @@ def _create_shipment(store, fulfillment, gateway, provider, tracking_number, met
     add_event(shipment, IN_TRANSIT, description="Shipped", event_at=now)
     _set_order_status(shipment, ORDER_SHIPPED)
     return shipment
+
+
+def _manual_gateway(store):
+    """The store's "enter tracking yourself" gateway; created on first use."""
+    gateway = (
+        DeliveryGateway.objects.filter(store=store, provider="manual", is_deleted=False)
+        .order_by("-is_active", "created_at").first()
+    )
+    if gateway is None:
+        gateway = DeliveryGateway.objects.create(
+            store=store, name="Manual shipping", code="manual", kind=CARRIER, provider="manual",
+            is_active=True, is_deleted=False,
+        )
+    return gateway
+
+
+@transaction.atomic
+def record_manual_shipment(store, fulfillment, carrier="", tracking_number="", tracking_url=""):
+    """Record carrier/tracking typed in while fulfilling as a Shipment on the store's manual gateway."""
+    gateway = _manual_gateway(store)
+    provider = providers.get_provider(gateway.provider)
+    tracking_number = tracking_number or None
+    booked = {"tracking_url": tracking_url} if tracking_url else {}
+    metadata = {"carrier": carrier} if carrier else {}
+    return _create_shipment(store, fulfillment, gateway, provider, tracking_number, metadata, booked)
+
+
+def tracking_info(fulfillment):
+    """{"carrier", "tracking_number", "tracking_url"} (only the filled-in ones) for a fulfillment, or None.
+    Reads its Shipment; fulfillments saved before shipments were used still have theirs in the order's
+    metadata, which is read here as a fallback (read-only, never migrated)."""
+    shipment = (
+        Shipment.objects.filter(fulfillment=fulfillment).select_related("delivery_gateway")
+        .order_by("-created_at").first()
+    )
+    if shipment is not None:
+        info = {
+            "carrier": (shipment.metadata or {}).get("carrier", ""),
+            "tracking_number": shipment.tracking_number or "",
+            "tracking_url": shipment.tracking_url or "",
+        }
+        info = {k: v for k, v in info.items() if v}
+        if info:
+            return info
+    legacy = ((fulfillment.order.metadata or {}).get("fulfillment_tracking") or {}).get(str(fulfillment.id))
+    return legacy or None
 
 
 def apply_carrier_events(gateway, events):

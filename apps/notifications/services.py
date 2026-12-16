@@ -104,7 +104,9 @@ def order_fulfilled(fulfillment):
     if not email:
         return
     store, config = order.store, get_settings(order.store)
-    tracking = ((order.metadata or {}).get("fulfillment_tracking") or {}).get(str(fulfillment.id)) or {}
+    from apps.delivery.services import tracking_info
+
+    tracking = tracking_info(fulfillment) or {}
     lines = [f"Your order {order.order_number} from {store.store_name} has been fulfilled and is on its way."]
     carrier_bits = [tracking.get("carrier"), tracking.get("tracking_number")]
     if any(carrier_bits):

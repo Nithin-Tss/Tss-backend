@@ -29,9 +29,10 @@ class FulfillmentSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_tracking(self, fulfillment):
-        """Carrier/tracking entered when fulfilling, if any. Stored on the order's metadata
-        (Fulfillment has no column for it) so no migration was needed."""
-        return ((fulfillment.order.metadata or {}).get("fulfillment_tracking") or {}).get(str(fulfillment.id))
+        """Carrier/tracking entered when fulfilling, if any (from its Shipment, or old order metadata)."""
+        from apps.delivery.services import tracking_info
+
+        return tracking_info(fulfillment)
 
 
 class FulfillLineSerializer(StoreScopedSerializerMixin, serializers.Serializer):

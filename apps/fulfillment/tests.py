@@ -3,6 +3,7 @@ from unittest.mock import Mock
 from rest_framework.test import APIClient
 
 from apps.core.tests.test_rbac import RbacTestBase
+from apps.delivery.models import Shipment
 from apps.fulfillment import services
 from apps.fulfillment.models import Fulfillment, FulfillmentItem
 from apps.inventory.models import InventoryHistory, InventoryItem
@@ -83,10 +84,12 @@ class FulfillmentApiTests(RbacTestBase):
 
         order_obj = Order.objects.get(pk=order["id"])
         self.assertEqual(order_obj.fulfillment_status, "fulfilled")
-        self.assertEqual(
-            order_obj.metadata["fulfillment_tracking"][str(fulfillment.id)],
-            created["tracking"],
-        )
+        self.assertNotIn("fulfillment_tracking", order_obj.metadata or {})
+        shipment = Shipment.objects.get(fulfillment=fulfillment)
+        self.assertEqual(shipment.delivery_gateway.provider, "manual")
+        self.assertEqual(shipment.tracking_number, "BD-100")
+        self.assertEqual(shipment.tracking_url, "https://track.test/BD-100")
+        self.assertEqual(shipment.metadata["carrier"], "BlueDart")
 
         self.assertEqual(self.stock(self.variant), {"available": 7, "committed": 0, "on_hand": 7})
         inv_item = InventoryItem.objects.get(variant_id=self.variant, location_id=self.warehouse)
