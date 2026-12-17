@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from apps.core.viewsets import StoreScopedViewSet
 
 from . import services
-from .models import Discount, DiscountCode, DiscountProduct
+from .models import Discount, DiscountCode, DiscountCustomer, DiscountProduct
 from .serializers import CodeCheckSerializer, DiscountSerializer
 
 
@@ -43,7 +43,18 @@ class DiscountViewSet(StoreScopedViewSet):
     queryset = Discount.objects.order_by("-created_at")
     serializer_class = DiscountSerializer
 
-    def _save_links(self, discount, codes, products, buy_products=None, get_products=None):
+    def _save_links(self, discount, codes, products, buy_products=None, get_products=None, customers=None):
+        if customers is not None:
+            keep = {c.pk for c in customers}
+            existing = {row.customer_id: row for row in discount.customers.all()}
+            for customer_id, row in existing.items():
+                gone = customer_id not in keep
+                if row.is_deleted != gone:
+                    row.is_deleted, row.deleted_at = gone, timezone.now() if gone else None
+                    row.save(update_fields=["is_deleted", "deleted_at", "updated_at"])
+            for customer_id in keep - set(existing):
+                DiscountCustomer.objects.create(discount=discount, customer_id=customer_id, is_deleted=False)
+
         if codes is not None:
             keep = set(codes)
             existing = {c.code: c for c in discount.codes.all()}
@@ -89,10 +100,11 @@ class DiscountViewSet(StoreScopedViewSet):
         products = serializer.validated_data.pop("products", [])
         buy_products = serializer.validated_data.pop("buy_products", None)
         get_products = serializer.validated_data.pop("get_products", None)
+        customers = serializer.validated_data.pop("customers", None)
         if "starts_at" not in serializer.validated_data:
             serializer.validated_data["starts_at"] = timezone.now()
         discount = serializer.save(store=self.request.store, is_deleted=False)
-        self._save_links(discount, codes, products, buy_products, get_products)
+        self._save_links(discount, codes, products, buy_products, get_products, customers)
 
     @transaction.atomic
     def perform_update(self, serializer):
@@ -100,8 +112,9 @@ class DiscountViewSet(StoreScopedViewSet):
         products = serializer.validated_data.pop("products", None)
         buy_products = serializer.validated_data.pop("buy_products", None)
         get_products = serializer.validated_data.pop("get_products", None)
+        customers = serializer.validated_data.pop("customers", None)
         discount = serializer.save()
-        self._save_links(discount, codes, products, buy_products, get_products)
+        self._save_links(discount, codes, products, buy_products, get_products, customers)
 
     @action(detail=False, methods=["post"])
     def check(self, request):

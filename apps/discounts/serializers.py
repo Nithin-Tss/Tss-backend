@@ -2,6 +2,7 @@ from rest_framework import serializers
 
 from apps.catalog.models import Product
 from apps.core.viewsets import StoreScopedSerializerMixin
+from apps.customers.models import Customer
 
 from .models import Discount, DiscountCode
 from .services import BUY_X_GET_Y, PERCENTAGE, TYPES, times_used
@@ -27,6 +28,10 @@ class DiscountSerializer(StoreScopedSerializerMixin, serializers.ModelSerializer
         queryset=Product.objects.all(), many=True, required=False, write_only=True,
         help_text="buy_x_get_y only: products the customer gets free",
     )
+    customers = serializers.PrimaryKeyRelatedField(
+        queryset=Customer.objects.all(), many=True, required=False, write_only=True,
+        help_text="Limit the discount to these customers (empty = all customers)",
+    )
     times_used = serializers.SerializerMethodField()
 
     class Meta:
@@ -35,7 +40,7 @@ class DiscountSerializer(StoreScopedSerializerMixin, serializers.ModelSerializer
             "id", "name", "discount_type", "value", "minimum_order_amount", "maximum_discount_amount",
             "starts_at", "ends_at", "usage_limit", "per_customer_limit", "is_active",
             "codes", "products", "buy_quantity", "get_quantity", "buy_products", "get_products",
-            "times_used", "created_at", "updated_at",
+            "customers", "times_used", "created_at", "updated_at",
         ]
         extra_kwargs = {
             "value": {"min_value": 0},
@@ -55,6 +60,7 @@ class DiscountSerializer(StoreScopedSerializerMixin, serializers.ModelSerializer
         data = super().to_representation(discount)
         data["codes"] = [c.code for c in discount.codes.filter(is_deleted=False).order_by("code")]
         data["products"] = [str(p.product_id) for p in discount.products.filter(is_deleted=False)]
+        data["customers"] = [str(c.customer_id) for c in discount.customers.filter(is_deleted=False)]
         if discount.discount_type == BUY_X_GET_Y:
             data["buy_products"] = [
                 str(p.product_id) for p in discount.products.filter(is_deleted=False, role="buy")

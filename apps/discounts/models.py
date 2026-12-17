@@ -3,6 +3,7 @@ import uuid
 from django.db import models
 
 from apps.catalog.models import Product
+from apps.customers.models import Customer
 from apps.orders.models import Order
 from apps.tenancy.models import Store
 
@@ -148,6 +149,46 @@ class DiscountProduct(models.Model):
 
     def __str__(self):
         return f"{self.discount} - {self.product}"
+
+
+class DiscountCustomer(models.Model):
+    """A customer a discount is limited to. A discount with no live rows is open to everyone."""
+
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False,
+    )
+    discount = models.ForeignKey(
+        Discount,
+        on_delete=models.PROTECT,
+        db_column="discount_id",
+        related_name="customers",
+    )
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.PROTECT,
+        db_column="customer_id",
+        related_name="discount_customers",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    is_deleted = models.BooleanField()
+    deleted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = '"discounts"."discount_customers"'
+        verbose_name = "Discount Customer"
+        verbose_name_plural = "Discount Customers"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["discount", "customer"],
+                name="uq_discount_customer",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.discount} - {self.customer}"
 
 
 class DiscountCode(models.Model):

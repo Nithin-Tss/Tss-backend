@@ -54,6 +54,18 @@ def check_customer_limit(discount, customer):
         raise ValidationError({"code": "You have already used this discount the maximum number of times."})
 
 
+def check_customer_eligibility(discount, customer):
+    """Refuse when `discount` is limited to specific customers and `customer` isn't one of them.
+
+    A discount with no customer rows is open to everyone. Pass customer=None when the
+    shopper isn't known yet to skip the check (it must be re-run once they are)."""
+    if customer is None:
+        return
+    allowed = discount.customers.filter(is_deleted=False)
+    if allowed.exists() and not allowed.filter(customer=customer).exists():
+        raise ValidationError({"code": "This discount isn't available for your account."})
+
+
 def times_used(discount):
     return OrderDiscount.objects.filter(discount=discount, is_deleted=False).count()
 

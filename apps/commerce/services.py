@@ -398,6 +398,7 @@ def _price_discount(checkout, new_code):
         # Subtotal may have changed: re-price, drop the code if it no longer qualifies
         try:
             match = discounts.find_code(checkout.store, code)
+            discounts.check_customer_eligibility(match.discount, checkout.customer)
             checkout.discount_amount = discounts.amount_for(
                 match.discount, checkout.subtotal, items=_discount_line_items(checkout)
             )
@@ -407,6 +408,7 @@ def _price_discount(checkout, new_code):
             checkout.discount_amount = ZERO
     else:
         match = discounts.find_code(checkout.store, code)
+        discounts.check_customer_eligibility(match.discount, checkout.customer)
         checkout.discount_amount = discounts.amount_for(
             match.discount, checkout.subtotal, items=_discount_line_items(checkout)
         )
@@ -991,6 +993,7 @@ def _place_order(checkout, payment_method, payment_reference=None):
         if checkout.discount_amount > ZERO or discounts.is_free_shipping(candidate.discount):
             Discount.objects.select_for_update().get(pk=candidate.discount_id)
             match = discounts.find_code(checkout.store, code)
+            discounts.check_customer_eligibility(match.discount, customer)
             discounts.check_customer_limit(match.discount, customer)
 
     order = orders.create_order(
