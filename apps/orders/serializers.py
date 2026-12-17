@@ -239,6 +239,10 @@ class OrderSerializer(serializers.ModelSerializer):
         return None
 
     def get_notes(self, order):
+        # Notes saved from the admin (PATCH orders/<id>/notes/) win, even when cleared to "".
+        saved = (order.metadata or {}).get("notes") if isinstance(order.metadata, dict) else None
+        if isinstance(saved, str):
+            return saved
         try:
             from apps.commerce.models import Checkout
             checkout = Checkout.objects.filter(store=order.store, metadata__order_id=str(order.pk)).first()

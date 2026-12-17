@@ -139,6 +139,26 @@ class OrderViewSet(
         order.save(update_fields=[*updates.keys(), "updated_at"])
         return Response(OrderSerializer(Order.objects.get(pk=order.pk)).data)
 
+    @action(detail=True, methods=["patch"])
+    def notes(self, request, pk=None):
+        """{notes: str}: replace the order's notes (saved in order.metadata; an empty string clears them)."""
+        order = self.get_object()
+        if "notes" not in request.data:
+            raise ValidationError({"notes": "This field is required."})
+        value = request.data["notes"]
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise ValidationError({"notes": "Must be text."})
+        value = value.strip()
+        if len(value) > 5000:
+            raise ValidationError({"notes": "Must be at most 5000 characters."})
+        metadata = dict(order.metadata or {})
+        metadata["notes"] = value
+        order.metadata = metadata
+        order.save(update_fields=["metadata", "updated_at"])
+        return Response(OrderSerializer(Order.objects.get(pk=order.pk)).data)
+
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         """
