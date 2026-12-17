@@ -87,8 +87,8 @@ class DiscountViewSet(StoreScopedViewSet):
     def perform_create(self, serializer):
         codes = serializer.validated_data.pop("codes", [])
         products = serializer.validated_data.pop("products", [])
-        buy_products = serializer.validated_data.pop("buy_products", [])
-        get_products = serializer.validated_data.pop("get_products", [])
+        buy_products = serializer.validated_data.pop("buy_products", None)
+        get_products = serializer.validated_data.pop("get_products", None)
         if "starts_at" not in serializer.validated_data:
             serializer.validated_data["starts_at"] = timezone.now()
         discount = serializer.save(store=self.request.store, is_deleted=False)
