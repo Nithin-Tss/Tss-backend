@@ -158,6 +158,11 @@ def variant_options(variant):
     return (variant.metadata or {}).get("options") or {}
 
 
+def variant_cost_per_item(variant):
+    cost = (variant.metadata or {}).get("cost_per_item")
+    return str(cost) if cost is not None else ""
+
+
 def check_variant_options(product):
     """Every variant has one listed value per option of the product, and no two variants share a combination."""
     options = product.options or []
@@ -858,6 +863,13 @@ def _apply_variant(variant, row, default_price=None):
         variant.weight = row["weight"]
     if "sku" in row:
         variant.sku = (row["sku"] or "").strip() or None
+    if "cost_per_item" in row:
+        meta = dict(variant.metadata or {})
+        if row["cost_per_item"] is None:
+            meta.pop("cost_per_item", None)
+        else:
+            meta["cost_per_item"] = str(_price(row["cost_per_item"]))
+        variant.metadata = meta
     if "options" in row:
         # Merged in: any other metadata keys stay as they are
         chosen = {str(k).strip(): str(v if v is not None else "").strip() for k, v in (row["options"] or {}).items()}
@@ -879,6 +891,7 @@ def _replace_variants(product, data):
         {
             **({"price": data["price"]} if "price" in data else {}),
             **({"compare_at_price": data["compare_at_price"]} if "compare_at_price" in data else {}),
+            **({"cost_per_item": data["cost_per_item"]} if "cost_per_item" in data else {}),
             **({"sku": data["sku"]} if "sku" in data else {}),
             **({"weight": data["weight"]} if "weight" in data else {}),
             **({"continue_selling": data["continue_selling"]} if "continue_selling" in data else {}),
@@ -924,7 +937,7 @@ def update_variant(variant, data):
     """Changes only the fields sent; never touches the product's other variants."""
     row = {"price": data.get("price", variant.price), "sku": data.get("sku", variant.sku),
            "weight": data.get("weight", variant.weight)}
-    for key in ("compare_at_price", "continue_selling", "options"):
+    for key in ("compare_at_price", "cost_per_item", "continue_selling", "options"):
         if key in data:
             row[key] = data[key]
     _apply_variant(variant, row)

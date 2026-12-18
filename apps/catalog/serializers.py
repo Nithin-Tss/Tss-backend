@@ -18,7 +18,7 @@ from .models import (
 from .services import (
     RULE_FIELDS, RULE_OPERATORS, STATUSES, THEME_TEMPLATES, check_included_collections, check_skus, clean_options,
     collection_product_ids, direct_included_ids, included_collection_ids, set_manual_products,
-    sync_collection, variant_options,
+    sync_collection, variant_cost_per_item, variant_options,
 )
 
 
@@ -104,6 +104,9 @@ class VariantInputSerializer(serializers.Serializer):
     compare_at_price = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=0, required=False, allow_null=True,
     )
+    cost_per_item = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=0, required=False, allow_null=True,
+    )
     weight = serializers.DecimalField(max_digits=10, decimal_places=3, min_value=0, required=False)
     continue_selling = serializers.BooleanField(required=False)
     # This variant's value for each of the product's options, e.g. {"Size": "Single"}
@@ -115,7 +118,7 @@ class VariantInputSerializer(serializers.Serializer):
     def to_internal_value(self, data):
         # The admin form sends "" for an empty price
         if isinstance(data, dict):
-            blanks = {k: None for k in ("price", "compare_at_price") if data.get(k) == ""}
+            blanks = {k: None for k in ("price", "compare_at_price", "cost_per_item") if data.get(k) == ""}
             if blanks:
                 data = {**data, **blanks}
         return super().to_internal_value(data)
@@ -143,6 +146,9 @@ class ProductInputSerializer(StoreScopedSerializerMixin, serializers.Serializer)
         allow_null=True,
     )
     compare_at_price = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=0, required=False, allow_null=True,
+    )
+    cost_per_item = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=0, required=False, allow_null=True,
     )
     sku = serializers.CharField(required=False, allow_blank=True, max_length=100)
@@ -188,7 +194,7 @@ class ProductInputSerializer(StoreScopedSerializerMixin, serializers.Serializer)
         if hasattr(data, "get"):
             blanks = {
                 k: None
-                for k in ("price", "compare_at_price", "quantity", "location", "category_id", "theme_template")
+                for k in ("price", "compare_at_price", "cost_per_item", "quantity", "location", "category_id", "theme_template")
                 if data.get(k) == ""
             }
             if blanks:
@@ -299,6 +305,7 @@ class ProductSerializer(serializers.ModelSerializer):
                 "sku": v.sku or "",
                 "price": str(v.price),
                 "compare_at_price": str(v.compare_at_price) if v.compare_at_price is not None else "",
+                "cost_per_item": variant_cost_per_item(v),
                 "weight": str(v.weight),
                 "continue_selling": v.continue_selling,
                 "quantity": sum(i.available for i in v.inventory_items.all()),
@@ -574,6 +581,9 @@ class VariantSerializer(StoreScopedSerializerMixin, serializers.ModelSerializer)
     compare_at_price = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=0, required=False, allow_null=True,
     )
+    cost_per_item = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=0, required=False, allow_null=True,
+    )
     continue_selling = serializers.BooleanField(required=False)
     options = serializers.DictField(
         child=serializers.CharField(allow_blank=True, max_length=255), required=False, write_only=True,
@@ -582,19 +592,22 @@ class VariantSerializer(StoreScopedSerializerMixin, serializers.ModelSerializer)
     class Meta:
         model = ProductVariant
         fields = [
-            "id", "product", "sku", "price", "compare_at_price", "weight", "continue_selling", "options",
-            "created_at", "updated_at",
+            "id", "product", "sku", "price", "compare_at_price", "cost_per_item", "weight", "continue_selling",
+            "options", "created_at", "updated_at",
         ]
         read_only_fields = ["created_at", "updated_at"]
 
     def to_internal_value(self, data):
-        # The admin sends "" for an empty compare-at price
-        if hasattr(data, "get") and data.get("compare_at_price") == "":
-            data = {**data, "compare_at_price": None}
+        # The admin sends "" for an empty compare-at price or cost per item
+        if hasattr(data, "get"):
+            blanks = {k: None for k in ("compare_at_price", "cost_per_item") if data.get(k) == ""}
+            if blanks:
+                data = {**data, **blanks}
         return super().to_internal_value(data)
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        data["cost_per_item"] = variant_cost_per_item(instance)
         data["options"] = variant_options(instance)
         return data
 
