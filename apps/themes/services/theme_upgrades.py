@@ -233,6 +233,8 @@ STARTER_UPGRADES = {
     # Revision 54: the "In stock" / "Only a few left" message is back on the product page
     # Revision 55: a gift card product shows "for myself / for someone else" recipient fields
     "sections/main-product.liquid": {
+        "5b896a92336605947c56a8625974898dcc6fdf8b8db82b679e9fb3fdaebb9bae",  # BUG-121: hover zoom pointer events (LF)
+        "711222f413c8a1be847b40a2d6334219e5a094e49a237d64dc0d5c586d9ae03f",  # BUG-121: hover zoom pointer events (CRLF)
         "8a4dfe37c2047369d5a1306e291ef54208326f4e7a1eb32424e6d935ca20dce5",  # revision 63: before the cart/newsletter/wishlist/beacon calls moved to /api/v1/storefront/
         "c8251350db9eeb64e4a622f04868fdfa71d96c599d92461d5efca5dc43a40878",  # revision 63: same, with CRLF line endings
         "4ffa9bb1baa12d274ae272fccccdd78d14d23a6373289a62f64f82874c616512",  # revision 55: before the gift card recipient fields

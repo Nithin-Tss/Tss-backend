@@ -156,6 +156,11 @@ img,video,iframe,svg{max-width:100%}
 .card-hover--lift .product-card:hover{transform:translateY(-4px)}.card-hover--lift .product-card:hover .product-card__media img{transform:none}
 .product-card__rating{font-size:13px;color:#B7791F}.product-card__rating span{color:var(--muted)}
 .product-card__media{position:relative}
+.product-card__media img,.product-card__media .placeholder{object-fit:var(--card-media-fit,contain);object-position:center}
+.product__main-image img{width:100%;height:100%;object-fit:contain;object-position:center}
+.product__thumb img{width:100%;height:100%;object-fit:contain;object-position:center}
+.product__main-image--zoom-hover img{transition:transform .22s ease-out;will-change:transform}
+@media (hover:none),(pointer:coarse){.product__main-image--zoom-hover.is-zooming img{transform:none}.product__main-image--zoom-hover.is-zooming{cursor:default}}
 .product-card__badges{position:absolute;top:10px;left:10px;z-index:1;display:flex;flex-direction:column;align-items:flex-start;gap:6px}.product-card__badge{padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:#141b2d;color:#fff}.product-card__badge--new{background:var(--accent)}
 .product-card--sold-out .product-card__media img,.product-card--sold-out .product-card__media .placeholder{opacity:.6}
 @media (prefers-reduced-motion:reduce){.product-card .product-card__media img{transition:none}.product-card:hover .product-card__media img{transform:none}}
@@ -804,8 +809,8 @@ def _card_css(uid, children):
             add(".product-card__media", **decl)
             if s.get("hover_image"):
                 # Both pictures sit in the same grid cell; the second one fades in over the first
-                add(".product-card__media--hover", display="grid")
-                add(".product-card__media--hover img", grid_area="1/1")
+                add(".product-card__media--hover", display="grid", grid_template_columns="100%", grid_template_rows="100%")
+                add(".product-card__media--hover img", grid_area="1/1", min_width="0", min_height="0")
                 add(".product-card__media--hover .product-card__hover-img", opacity="0", transition="opacity .25s")
                 rules.append(f"{scope}:hover .product-card__media--hover .product-card__hover-img{{opacity:1}}")
         elif kind == "card_badge":
@@ -1151,7 +1156,8 @@ def _panel_css(settings):
     if settings.get("product_card_gap"):
         vars_["--card-gap"] = f"{int(settings['product_card_gap'])}px"
     if settings.get("product_card_hover_image") is True:
-        rules.append("body .product-card__media--hover{display:grid}body .product-card__media--hover img{grid-area:1/1}"
+        rules.append("body .product-card__media--hover{display:grid;grid-template-columns:100%;grid-template-rows:100%}"
+                     "body .product-card__media--hover img{grid-area:1/1;min-width:0;min-height:0}"
                      "body .product-card__media--hover .product-card__hover-img{opacity:0;transition:opacity .25s}"
                      "body .product-card:hover .product-card__media--hover .product-card__hover-img{opacity:1}")
     # The card's button: colours and width (the text is in snippets/product-card.liquid)

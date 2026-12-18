@@ -211,7 +211,7 @@
   #section-{{ section.id }} .product__options { display: flex; flex-direction: column; gap: 14px; margin-bottom: 16px; }
   #section-{{ section.id }} .product__option-name { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
   #section-{{ section.id }} .product__main-image { position: relative; overflow: hidden; }
-  #section-{{ section.id }} .product__main-image--zoom-hover img { transition: transform .15s ease-out; }
+  #section-{{ section.id }} .product__main-image--zoom-hover img { transition: transform .22s ease-out; will-change: transform; }
   #section-{{ section.id }} .product__main-image--zoom-hover.is-zooming { cursor: zoom-in; }
   #section-{{ section.id }} .product__main-image--zoom-hover.is-zooming img { transform: scale(2); }
   #section-{{ section.id }} .product__main-image--zoom-lightbox { cursor: zoom-in; }
@@ -271,12 +271,28 @@
     if (main && frame) {
       var zoom = frame.getAttribute("data-zoom");
       if (zoom === "hover") {
-        frame.addEventListener("mouseenter", function (event) { if (event.pointerType !== "touch") frame.classList.add("is-zooming"); });
-        frame.addEventListener("mouseleave", function () { frame.classList.remove("is-zooming"); main.style.transformOrigin = ""; });
-        frame.addEventListener("mousemove", function (event) {
+        function updateOrigin(event) {
           var box = frame.getBoundingClientRect();
-          main.style.transformOrigin = ((event.clientX - box.left) / box.width * 100) + "% " + ((event.clientY - box.top) / box.height * 100) + "%";
+          if (!box.width || !box.height) return;
+          var x = Math.max(0, Math.min(100, ((event.clientX - box.left) / box.width) * 100));
+          var y = Math.max(0, Math.min(100, ((event.clientY - box.top) / box.height) * 100));
+          main.style.transformOrigin = x + "% " + y + "%";
+        }
+        function stopZoom() {
+          frame.classList.remove("is-zooming");
+          main.style.transformOrigin = "";
+        }
+        frame.addEventListener("pointerenter", function (event) {
+          if (event.pointerType === "touch") return;
+          frame.classList.add("is-zooming");
+          updateOrigin(event);
         });
+        frame.addEventListener("pointermove", function (event) {
+          if (event.pointerType === "touch" || !frame.classList.contains("is-zooming")) return;
+          updateOrigin(event);
+        });
+        frame.addEventListener("pointerleave", stopZoom);
+        frame.addEventListener("pointercancel", stopZoom);
       } else if (zoom === "lightbox") {
         frame.addEventListener("click", function () {
           var overlay = document.createElement("div");
