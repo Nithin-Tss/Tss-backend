@@ -365,7 +365,7 @@ SECTIONS["main-product"]["settings"] = {
     "media_position": _choice("layout", "Image position", ["left", "right"], "left", ui="segmented"),
     "image_ratio": _choice("layout", "Image shape", ["square", "portrait", "landscape"], "square", ui="segmented"),
     "image_fit": _choice(
-        "layout", "Image fit", ["cover", "contain"], "cover", ui="segmented",
+        "layout", "Image fit", ["cover", "contain"], "contain", ui="segmented",
         labels={"cover": "Fill (crop)", "contain": "Fit (whole image)"},
     ),
     **common_settings(),
