@@ -229,6 +229,29 @@ class VariantApiTests(APITestCase):
         r = self.client.patch(f"{VARIANTS}{self.first}/", {"weight": "-1"}, format="json")
         self.assertEqual(r.status_code, 400)
 
+    def test_cost_per_item_is_saved_through_product_and_variant_endpoints(self):
+        self.assertEqual(self.product["variants"][0]["cost_per_item"], "")
+        r = self.client.patch(f"{VARIANTS}{self.first}/", {"cost_per_item": "100"}, format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["cost_per_item"], "100.00")
+
+        fetched = self.client.get(f"{URL}{self.product['id']}/")
+        self.assertEqual(fetched.status_code, 200)
+        self.assertEqual(fetched.json()["variants"][0]["cost_per_item"], "100.00")
+
+        r = self.client.patch(f"{VARIANTS}{self.first}/", {"cost_per_item": ""}, format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["cost_per_item"], "")
+
+        r = self.client.patch(f"{VARIANTS}{self.first}/", {"cost_per_item": "-5"}, format="json")
+        self.assertEqual(r.status_code, 400)
+
+        created = self.client.post(
+            URL, {"title": "Mug", "price": "20", "cost_per_item": "8.5", "sku": "MUG-1"}, format="json"
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.json()["variants"][0]["cost_per_item"], "8.50")
+
     def test_cannot_delete_last_variant(self):
         self.assertEqual(self.client.delete(f"{VARIANTS}{self.first}/").status_code, 400)
 
