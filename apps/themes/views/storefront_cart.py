@@ -5,7 +5,8 @@ import uuid
 from functools import wraps
 from urllib.parse import urlsplit
 
-from django.core.exceptions import DisallowedHost
+from django.core.exceptions import DisallowedHost, ValidationError as DjangoValidationError
+from django.core.validators import validate_email
 from django.db import IntegrityError
 from django.http import Http404, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404
@@ -246,6 +247,10 @@ def storefront_newsletter(request, store, cart_id):
     body = _json_body(request)
     email = str(body.get("email") or "").strip().lower()
     if not email or len(email) > 320 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise ValidationError("Enter a valid email address.")
+    try:
+        validate_email(email)
+    except DjangoValidationError:
         raise ValidationError("Enter a valid email address.")
     customer = Customer.objects.filter(store=store, email__iexact=email).first()
     if customer is None:
