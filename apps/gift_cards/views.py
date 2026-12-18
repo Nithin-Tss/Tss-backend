@@ -18,6 +18,12 @@ from .serializers import (
 )
 
 
+def _safe_cell(value):
+    """Spreadsheets run cells that start with = + - @ as formulas; defuse them."""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
 class GiftCardViewSet(StoreScopedViewSet):
     """
     /api/v1/gift-cards/                     list (?search=, ?status=, ?currency_code=, ?ordering=),
@@ -157,7 +163,7 @@ class GiftCardViewSet(StoreScopedViewSet):
                 card.initial_balance,
                 card.current_balance,
                 card.status,
-                card.customer.email if card.customer else "",
+                _safe_cell(card.customer.email) if card.customer else "",
                 card.expires_at.date().isoformat() if card.expires_at else "Never",
                 card.created_at.date().isoformat(),
             ])
