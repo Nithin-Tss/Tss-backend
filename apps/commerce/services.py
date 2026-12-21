@@ -381,6 +381,21 @@ def _discount_line_items(checkout):
     ]
 
 
+def _apply_automatic_discount(checkout, metadata):
+    """Price the best qualifying automatic (code-less) discount, if any, and remember it in `metadata`.
+
+    Only used when no code is applied, so a code always takes precedence. Returns the Discount or None.
+    """
+    discount, amount = discounts.automatic_discount_for(
+        checkout.store, checkout.subtotal, _discount_line_items(checkout), checkout.customer
+    )
+    if discount is None:
+        return None
+    checkout.discount_amount = amount
+    metadata["automatic_discount_id"] = str(discount.pk)
+    return discount
+
+
 def _price_discount(checkout, new_code):
     """Keep checkout.discount_amount in step with the subtotal and the applied code.
 
@@ -391,9 +406,12 @@ def _price_discount(checkout, new_code):
     code = metadata.get("discount_code") if new_code is None else new_code.strip()
     discount = None
 
+    metadata.pop("automatic_discount_id", None)
+
     if not code:
         metadata.pop("discount_code", None)
         checkout.discount_amount = ZERO
+        discount = _apply_automatic_discount(checkout, metadata)
     elif new_code is None:
         # Subtotal may have changed: re-price, drop the code if it no longer qualifies
         try:
@@ -406,6 +424,7 @@ def _price_discount(checkout, new_code):
         except ValidationError:
             metadata.pop("discount_code", None)
             checkout.discount_amount = ZERO
+            discount = _apply_automatic_discount(checkout, metadata)
     else:
         match = discounts.find_code(checkout.store, code)
         discounts.check_customer_eligibility(match.discount, checkout.customer)
@@ -996,6 +1015,17 @@ def _place_order(checkout, payment_method, payment_reference=None):
             discounts.check_customer_eligibility(match.discount, customer)
             discounts.check_customer_limit(match.discount, customer)
 
+    # An automatic discount has no code: record it by id so its usage limits still count
+    auto_discount = None
+    auto_id = (checkout.metadata or {}).get("automatic_discount_id")
+    if not code and auto_id:
+        auto_discount = Discount.objects.select_for_update().filter(pk=auto_id, is_deleted=False, is_active=True).first()
+        if auto_discount is not None:
+            if auto_discount.usage_limit is not None and discounts.times_used(auto_discount) >= auto_discount.usage_limit:
+                raise ValidationError({"code": "This discount has been fully used."})
+            discounts.check_customer_eligibility(auto_discount, customer)
+            discounts.check_customer_limit(auto_discount, customer)
+
     order = orders.create_order(
         checkout.store,
         [
@@ -1022,6 +1052,14 @@ def _place_order(checkout, payment_method, payment_reference=None):
             order=order,
             discount=match.discount,
             discount_code=match,
+            discount_amount=checkout.discount_amount,
+            is_deleted=False,
+        )
+    elif auto_discount is not None:
+        OrderDiscount.objects.create(
+            order=order,
+            discount=auto_discount,
+            discount_code=None,
             discount_amount=checkout.discount_amount,
             is_deleted=False,
         )
