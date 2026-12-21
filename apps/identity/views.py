@@ -18,7 +18,7 @@ from apps.tenancy.services import ACTIVE, stores_for_user
 
 from .email_links import send_password_reset_email, send_verification_email
 from . import lockout, mfa
-from .models import normalize_email
+from .models import HelpdeskAccessRequest, normalize_email
 from .serializers import (
     ChangePasswordSerializer, LoginSerializer, PasswordResetConfirmSerializer,
     PasswordResetLinkSerializer, PasswordResetRequestSerializer, ProfileSerializer, SignupSerializer,
@@ -223,10 +223,29 @@ class LoginView(PublicAuthView):
                     return self.locked(request, email)
                 return Response({"mfaCode": ["Invalid code."]}, status=status.HTTP_400_BAD_REQUEST)
 
-        # The Helpdesk app is for support staff only: refuse before any token or session cookie exists
+        # The Helpdesk app is for support staff only: refuse before any token or session cookie
+        # exists, but record the attempt so a platform administrator can see and approve it.
         if request.data.get("audience") == "helpdesk" and not (user.is_owner or user.is_support_agent):
-            audit_record("auth.login_refused", request=request, user=user, resource="auth", status_code=403)
-            return Response({"detail": "This account is not a support agent."}, status=status.HTTP_403_FORBIDDEN)
+            req, created = HelpdeskAccessRequest.objects.get_or_create(
+                user=user, status=HelpdeskAccessRequest.PENDING,
+            )
+            if created:
+                # A denied request may still exist for this user; this attempt supersedes it.
+                HelpdeskAccessRequest.objects.filter(
+                    user=user, status=HelpdeskAccessRequest.DENIED,
+                ).exclude(pk=req.pk).delete()
+            audit_record(
+                "auth.login_refused", request=request, user=user, resource="auth", status_code=403,
+                metadata={"accessRequestId": str(req.pk)},
+            )
+            return Response(
+                {
+                    "detail": "This account doesn't have helpdesk access yet. "
+                    "A platform administrator has been notified and can approve it.",
+                    "accessPending": True,
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         lockout.clear(user.email)
         start_session(request, user, remember_me=remember_me)

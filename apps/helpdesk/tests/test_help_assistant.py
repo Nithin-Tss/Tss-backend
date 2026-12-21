@@ -16,7 +16,7 @@ from apps.ai_assistant.tests.helpers import TwoStores, call, reply
 from apps.delivery.models import DeliveryGateway
 from apps.helpdesk import escalation, help_agent, help_tools, search, services
 from apps.helpdesk.models import HelpArticle, Ticket, TicketMessage
-from apps.identity.models import User
+from apps.identity.models import HelpdeskAccessRequest, User
 from apps.platform_admin.models import FeatureFlag, FeatureFlagOverride
 from apps.tenancy.models import ShippingRate, ShippingZone, StoreDomain
 
@@ -473,16 +473,28 @@ class StaffAccessTests(Base):
         self.as_staff(admin)
         self.assertEqual(self.client.get(STAFF).status_code, 200)
 
-    def test_helpdesk_login_refuses_a_merchant_and_issues_nothing(self):
+    def test_helpdesk_login_refuses_a_merchant_and_files_an_access_request(self):
         self.make_staff("agent@example.com", is_support_agent=True)
         self.client.credentials()
+        merchant = User.objects.get(email="a@example.com")
         body = {"email": "a@example.com", "password": "Sturdy-pass-123", "audience": "helpdesk"}
         r = self.client.post("/api/v1/auth/login/", body, format="json")
         self.assertEqual(r.status_code, 403)
-        self.assertEqual(r.json()["detail"], "This account is not a support agent.")
+        self.assertEqual(
+            r.json()["detail"],
+            "This account doesn't have helpdesk access yet. "
+            "A platform administrator has been notified and can approve it.",
+        )
+        self.assertTrue(r.json()["accessPending"])
         self.assertNotIn("access", r.json())
         self.assertNotIn("refresh", r.json())
         self.assertNotIn("sessionid", r.cookies)
+        self.assertEqual(
+            HelpdeskAccessRequest.objects.filter(
+                user=merchant, status=HelpdeskAccessRequest.PENDING,
+            ).count(),
+            1,
+        )
         body["email"] = "agent@example.com"
         r = self.client.post("/api/v1/auth/login/", body, format="json")
         self.assertEqual(r.status_code, 200)

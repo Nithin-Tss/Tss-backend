@@ -4,9 +4,11 @@ Platform administration: /api/v1/platform/... Only platform administrators (User
     GET  overview/                          totals and recent activity across every store
     GET  stores/  stores/<id>/              find and inspect stores (?q, ?status, ?limit, ?offset)
     POST stores/<id>/suspend/ unsuspend/    block / restore a store without touching its data
-    GET  users/   users/<id>/               find and inspect accounts (?q, ?admin=true)
+    GET  users/   users/<id>/               find and inspect accounts (?q, ?admin=true, ?staff=true)
     POST users/<id>/platform-admin/         {"isPlatformAdmin": true|false}
     POST users/<id>/support-agent/          {"isSupportAgent": true|false}
+    GET  access-requests/                   non-staff helpdesk sign-in attempts (?status=pending|approved|denied)
+    POST access-requests/<id>/approve/ deny/
     GET  api-keys/                          every store's keys (?store, ?status, ?q)
     POST api-keys/<id>/revoke/
     GET/POST feature-flags/   GET/PATCH/DELETE feature-flags/<key>/
@@ -33,6 +35,7 @@ from rest_framework.views import APIView
 from apps.audit import services as audit
 from apps.audit.models import AuditLog
 from apps.audit.views import DEFAULT_LIMIT, MAX_LIMIT, _int, entry_json, filtered
+from apps.identity.models import HelpdeskAccessRequest
 from apps.tenancy.models import Store, StoreMembership
 from apps.tenancy.services import ACTIVE, CLOSED, SUSPENDED
 
@@ -177,7 +180,8 @@ def annotated_users():
 
 
 class UserListView(PlatformView):
-    """GET /api/v1/platform/users/  (?q name/email, ?admin=true for platform administrators only)"""
+    """GET /api/v1/platform/users/  (?q name/email, ?admin=true for platform administrators only,
+    ?staff=true for the helpdesk team: administrators and support agents)"""
 
     def get(self, request):
         users = annotated_users().order_by("-created_at")
@@ -185,6 +189,8 @@ class UserListView(PlatformView):
             users = users.filter(Q(email__icontains=q) | Q(first_name__icontains=q) | Q(last_name__icontains=q))
         if request.query_params.get("admin") in ("true", "1"):
             users = users.filter(is_owner=True)
+        if request.query_params.get("staff") in ("true", "1"):
+            users = users.filter(Q(is_owner=True) | Q(is_support_agent=True))
         return paged(request, users, user_json)
 
 
@@ -245,6 +251,65 @@ class UserSupportAgentView(PlatformView):
                 object_id=user.pk, object_repr=user.email,
             )
         return Response(user_json(get_user(user_id)))
+
+
+# ---------------------------------------------------------------- helpdesk access requests
+
+def access_request_json(req):
+    return {
+        "id": str(req.pk),
+        "status": req.status,
+        "requestedAt": req.requested_at,
+        "decidedAt": req.decided_at,
+        "user": user_json(req.user),
+    }
+
+
+class AccessRequestListView(PlatformView):
+    """GET /api/v1/platform/access-requests/  non-staff sign-in attempts (?status=pending|approved|denied, default pending)"""
+
+    def get(self, request):
+        reqs = HelpdeskAccessRequest.objects.select_related("user").order_by("-requested_at")
+        reqs = reqs.filter(status=request.query_params.get("status", HelpdeskAccessRequest.PENDING))
+        return paged(request, reqs, access_request_json)
+
+
+def get_access_request(request_id):
+    req = HelpdeskAccessRequest.objects.select_related("user").filter(pk=request_id).first()
+    if req is None:
+        raise NotFound("Access request not found.")
+    return req
+
+
+class AccessRequestApproveView(PlatformView):
+    """POST /api/v1/platform/access-requests/<id>/approve/  grants the requester helpdesk (support agent) access"""
+
+    @transaction.atomic
+    def post(self, request, request_id):
+        req = get_access_request(request_id)
+        if req.status == HelpdeskAccessRequest.PENDING:
+            User.objects.filter(pk=req.user_id).update(is_support_agent=True)
+            req.status = HelpdeskAccessRequest.APPROVED
+            req.decided_at = timezone.now()
+            req.decided_by = request.user
+            req.save(update_fields=["status", "decided_at", "decided_by"])
+            note(request, "access_request_approved", object_id=req.user_id, object_repr=req.user.email)
+        return Response(access_request_json(get_access_request(request_id)))
+
+
+class AccessRequestDenyView(PlatformView):
+    """POST /api/v1/platform/access-requests/<id>/deny/"""
+
+    @transaction.atomic
+    def post(self, request, request_id):
+        req = get_access_request(request_id)
+        if req.status == HelpdeskAccessRequest.PENDING:
+            req.status = HelpdeskAccessRequest.DENIED
+            req.decided_at = timezone.now()
+            req.decided_by = request.user
+            req.save(update_fields=["status", "decided_at", "decided_by"])
+            note(request, "access_request_denied", object_id=req.user_id, object_repr=req.user.email)
+        return Response(access_request_json(get_access_request(request_id)))
 
 
 # ---------------------------------------------------------------- api keys

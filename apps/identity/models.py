@@ -156,6 +156,60 @@ class User(AbstractBaseUser):
         verbose_name_plural = "Users"
 
 
+class HelpdeskAccessRequest(models.Model):
+    """
+    A non-staff account's attempt to sign in to the helpdesk app: shown to a platform
+    administrator to approve (grants is_support_agent) or deny. Created by LoginView.
+    """
+
+    PENDING = "pending"
+    APPROVED = "approved"
+    DENIED = "denied"
+    STATUS_CHOICES = [(PENDING, "Pending"), (APPROVED, "Approved"), (DENIED, "Denied")]
+
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False,
+    )
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="helpdesk_access_requests",
+    )
+
+    status = models.CharField(
+        max_length=10,
+        choices=STATUS_CHOICES,
+        default=PENDING,
+    )
+
+    requested_at = models.DateTimeField(auto_now_add=True)
+
+    decided_at = models.DateTimeField(null=True, blank=True)
+
+    decided_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+
+    class Meta:
+        db_table = '"identity"."helpdesk_access_requests"'
+        verbose_name = "Helpdesk access request"
+        verbose_name_plural = "Helpdesk access requests"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user"],
+                condition=models.Q(status="pending"),
+                name="one_pending_helpdesk_access_request_per_user",
+            ),
+        ]
+
+
 class MFADevice(models.Model):
     """A user's authenticator-app secret. MFA is on once confirmed_at is set (see mfa.py)."""
 
