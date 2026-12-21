@@ -26,7 +26,7 @@ from apps.core.permissions import IsStoreMember
 from apps.platform_admin.permissions import feature_required
 
 from . import escalation, help_agent, help_tools, services
-from .models import HelpArticle, Ticket
+from .models import MAX_BODY, HelpArticle, Ticket, TicketMessage
 from .views import NewTicketThrottle
 
 FLAG = "help_assistant"
@@ -140,6 +140,10 @@ class EscalateView(HelpView):
         data = request.data if isinstance(request.data, dict) else {}
         note = data.get("message") if isinstance(data.get("message"), str) else ""
         note = note.strip()[:MAX_MESSAGE_CHARS]
+        attachment_ids = services.clean_attachment_ids(data)
+        attachments = services.resolve_attachments(
+            request, attachment_ids, store_id=request.store.store_id, user=request.user,
+        )
         if conversation_id == "new":
             conversation = Conversation.objects.create(
                 store=request.store, user=request.user, assistant_type=Conversation.HELP,
@@ -149,6 +153,15 @@ class EscalateView(HelpView):
         ticket, created = escalation.escalate_conversation(
             store=request.store, user=request.user, conversation=conversation, note=note,
         )
+        if attachments:
+            TicketMessage.objects.create(
+                ticket=ticket,
+                sender_type=TicketMessage.OWNER,
+                sender=request.user,
+                body=(note or "Attached screenshot(s).")[:MAX_BODY],
+                attachments=attachments,
+            )
+            services.touch(ticket)
         return Response(
             {
                 "conversation_id": str(conversation.pk), "created": created, "ticket": ticket_summary(ticket),
