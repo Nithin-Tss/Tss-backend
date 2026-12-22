@@ -385,6 +385,7 @@ class CollectionSerializer(serializers.ModelSerializer):
     excluded_products = serializers.ListField(child=serializers.UUIDField(), required=False, max_length=5000)
     include_collections = serializers.ListField(child=serializers.UUIDField(), required=False, max_length=500)
     products_count = serializers.SerializerMethodField()
+    effective_product_ids = serializers.SerializerMethodField()
     sales_channels = serializers.SerializerMethodField()
     sales_channels_count = serializers.SerializerMethodField()
 
@@ -407,6 +408,7 @@ class CollectionSerializer(serializers.ModelSerializer):
             "seo_title",
             "seo_description",
             "products_count",
+            "effective_product_ids",
             "sales_channels",
             "sales_channels_count",
             "created_at",
@@ -421,6 +423,11 @@ class CollectionSerializer(serializers.ModelSerializer):
         if hasattr(obj, "products_count_annotated"):
             return obj.products_count_annotated
         return obj.product_collections.count()
+
+    def get_effective_product_ids(self, obj):
+        # Every product the collection shows: its own plus those of the collections it includes (nested too),
+        # minus its excluded ones. Read-only; `products` stays the collection's own so saving never copies included ones.
+        return [str(pk) for pk in dict.fromkeys(collection_product_ids(obj).values_list("product_id", flat=True))]
 
     def get_sales_channels_count(self, obj):
         channels = self.get_sales_channels(obj)
