@@ -63,6 +63,7 @@ from .services import (
     delete_variant,
 
     ACTIVE,
+    DUPLICATE_SKU_MESSAGE,
     NO_PRICE_MESSAGE,
     import_products,
     included_product_sources,
@@ -263,11 +264,19 @@ class ProductViewSet(StoreScopedViewSet):
         if len(rows) > MAX_BULK_ROWS:
             raise ValidationError({"products": f"Send at most {MAX_BULK_ROWS} products per request."})
 
-        # A SKU that is already in the store only updates stock: its price is not read
+        # Track all SKUs in this batch and any that already exist in the current store.
+        # Duplicate SKUs are always reported per row and never silently skipped or auto-restocked.
+        sku_rows = {}
+        for index, row in enumerate(rows):
+            if isinstance(row, dict):
+                sku_val = str(row.get("sku") or "").strip()
+                if sku_val:
+                    sku_rows.setdefault(sku_val, []).append(index)
+
         known_skus = set(
             ProductVariant.objects.filter(
                 product__store=request.store,
-                sku__in={str(r.get("sku") or "").strip() for r in rows if isinstance(r, dict)} - {""},
+                sku__in=set(sku_rows),
             ).values_list("sku", flat=True)
         )
         valid, errors = [], []
@@ -276,13 +285,30 @@ class ProductViewSet(StoreScopedViewSet):
                 data=row, context={**self.get_serializer_context(), "location_optional": True, "external_images": True}
             )
             if serializer.is_valid():
-                if not (serializer.validated_data.get("sku") or "").strip():
+                sku = (serializer.validated_data.get("sku") or "").strip()
+                if not sku:
                     errors.append({"index": index, "message": "sku: SKU is required."})
+                    continue
+                if sku in known_skus:
+                    errors.append({
+                        "index": index,
+                        "sku": sku,
+                        "code": "duplicate_sku",
+                        "message": f"SKU '{sku}': {DUPLICATE_SKU_MESSAGE}",
+                    })
+                    continue
+                if len(sku_rows.get(sku, [])) > 1:
+                    row_nums = ", ".join(str(i + 2) for i in sku_rows[sku])
+                    errors.append({
+                        "index": index,
+                        "sku": sku,
+                        "code": "duplicate_sku",
+                        "message": f"SKU '{sku}': Duplicate SKU in uploaded file (rows {row_nums}). {DUPLICATE_SKU_MESSAGE}",
+                    })
                     continue
                 if (
                     serializer.validated_data.get("status") == ACTIVE
                     and serializer.validated_data.get("price") is None
-                    and serializer.validated_data["sku"].strip() not in known_skus
                 ):
                     errors.append({"index": index, "message": f"price: {NO_PRICE_MESSAGE}"})
                     continue

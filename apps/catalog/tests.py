@@ -1118,7 +1118,7 @@ class AllProductsStorefrontTests(APITestCase):
         self.assertIn("Imported active", listing)
         self.assertNotIn("Imported draft", listing)
 
-    def test_reimporting_a_sheet_updates_quantities_of_existing_skus(self):
+    def test_reimporting_a_sheet_reports_duplicate_skus_and_preserves_stock(self):
         self.client.post(f"{URL}bulk/", {"products": [
             {"title": "Restock me", "sku": "RS-1", "quantity": 4},
             {"title": "Leave me", "sku": "RS-2", "quantity": 7},
@@ -1128,11 +1128,13 @@ class AllProductsStorefrontTests(APITestCase):
             {"title": "Leave me", "sku": "RS-2"},
         ]}, format="json")
         data = r.json()
-        self.assertEqual((data["created"], data["skipped"], data["stockUpdated"]), (0, 2, 1), r.content)
-        self.assertEqual(InventoryItem.objects.get(variant__sku="RS-1").available, 25)
+        self.assertEqual((data["created"], data["skipped"], data["stockUpdated"]), (0, 0, 0), r.content)
+        self.assertEqual([e["index"] for e in data["errors"]], [0, 1])
+        self.assertIn("This SKU already exists. Please enter a unique SKU.", data["errors"][0]["message"])
+        self.assertEqual(InventoryItem.objects.get(variant__sku="RS-1").available, 4)
         self.assertEqual(InventoryItem.objects.get(variant__sku="RS-2").available, 7)
 
-    def test_reimport_updates_stock_where_the_variant_already_is(self):
+    def test_reimport_preserves_stock_where_the_variant_already_is(self):
         from apps.inventory.models import Location
 
         self.client.post(f"{URL}bulk/", {"products": [{"title": "Elsewhere", "sku": "EL-1", "quantity": 3}]}, format="json")
@@ -1140,9 +1142,10 @@ class AllProductsStorefrontTests(APITestCase):
         other = Location.objects.create(store=item.variant.product.store, name="Warehouse")
         item.location = other
         item.save()
-        self.client.post(f"{URL}bulk/", {"products": [{"title": "Elsewhere", "sku": "EL-1", "quantity": 9}]}, format="json")
+        r = self.client.post(f"{URL}bulk/", {"products": [{"title": "Elsewhere", "sku": "EL-1", "quantity": 9}]}, format="json")
+        self.assertEqual(len(r.json()["errors"]), 1)
         self.assertEqual(InventoryItem.objects.filter(variant__sku="EL-1").count(), 1)
-        self.assertEqual(InventoryItem.objects.get(variant__sku="EL-1").available, 9)
+        self.assertEqual(InventoryItem.objects.get(variant__sku="EL-1").available, 3)
 
     def test_a_product_made_active_shows_in_the_store(self):
         # Saved with no channel at all (as older imports were), then made Active from the product form
@@ -1782,11 +1785,13 @@ class ProductPriceRequiredTests(APITestCase):
             {"IMP-1": "9.50", "IMP-4": "0.00", "IMP-5": "0.00", "IMP-6": "0.00"},
         )
 
-        # A sheet that is only re-uploaded to update stock does not need a price
+        # Re-uploading an existing SKU is rejected as a duplicate (does not silently update stock)
         r = self.client.post(f"{URL}bulk/", {"products": [
             {"title": "Priced", "status": "active", "sku": "IMP-1", "quantity": 3},
         ]}, format="json")
-        self.assertEqual(r.json()["errors"], [], r.content)
+        self.assertEqual(r.json()["created"], 0, r.content)
+        self.assertEqual(len(r.json()["errors"]), 1, r.content)
+        self.assertIn("This SKU already exists. Please enter a unique SKU.", r.json()["errors"][0]["message"])
 
 
 class CatalogNavigationTests(APITestCase):
